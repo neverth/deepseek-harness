@@ -836,7 +836,8 @@ function launchGroupStamp(now: Date): string {
 
 /**
  * Point this page's URL at the prepared task's group, keeping every other
- * launch parameter.
+ * launch parameter, and notify an enclosing parent frame (for example MLT) so
+ * the outer browser URL stays shareable without exposing `template=modellaunch`.
  * @param groupId - selected group, or undefined for the model-launch home.
  */
 function adoptLaunchedGroupUrl(groupId: string | undefined): void {
@@ -844,6 +845,13 @@ function adoptLaunchedGroupUrl(groupId: string | undefined): void {
   if (groupId === undefined) url.searchParams.delete('group')
   else url.searchParams.set('group', groupId)
   window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
+  if (window.self !== window.top) {
+    try {
+      window.parent.postMessage({ type: 'dsh:group-change', groupId: groupId ?? null }, '*')
+    } catch (_error: unknown) {
+      // Parent frame may be unreachable; this frame's own URL already reflects the group.
+    }
+  }
 }
 
 /** The model-launch Workspace, so the templated home does not depend on recency. */

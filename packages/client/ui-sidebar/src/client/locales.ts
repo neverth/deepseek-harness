@@ -17,6 +17,7 @@ export const zh = {
   'version.copied': '版本号复制成功',
   'deployment.switch': '切换到 {name} 部署',
   'deployment.current': '当前部署：{name}',
+  'modellaunch.backToMlt': '返回 MLT',
 } satisfies Record<string, string>
 
 /** The sidebar namespace key union. */
@@ -39,6 +40,7 @@ export const en = {
   'version.copied': 'Version copied',
   'deployment.switch': 'Switch to the {name} deployment',
   'deployment.current': 'Current deployment: {name}',
+  'modellaunch.backToMlt': 'Back to MLT',
 } satisfies Record<SidebarKey, string>
 
 /** Japanese copy, checked against the English keys. */
@@ -58,6 +60,7 @@ export const ja = {
   'version.copied': 'バージョンをコピーしました',
   'deployment.switch': '{name} デプロイに切り替える',
   'deployment.current': '現在のデプロイ: {name}',
+  'modellaunch.backToMlt': 'MLT に戻る',
 } satisfies Record<keyof typeof en, string>
 
 /** Spanish dictionary, checked against the English keys. */
@@ -77,6 +80,7 @@ export const es = {
   'version.copied': 'Versión copiada',
   'deployment.switch': 'Cambiar al despliegue {name}',
   'deployment.current': 'Despliegue actual: {name}',
+  'modellaunch.backToMlt': 'Volver a MLT',
 } satisfies Record<keyof typeof en, string>
 
 /** French dictionary, checked against the English keys. */
@@ -96,6 +100,7 @@ export const fr = {
   'version.copied': 'Version copiée',
   'deployment.switch': 'Passer au déploiement {name}',
   'deployment.current': 'Déploiement actuel : {name}',
+  'modellaunch.backToMlt': 'Retour à MLT',
 } satisfies Record<keyof typeof en, string>
 
 /** German dictionary, checked against the English keys. */
@@ -115,6 +120,7 @@ export const de = {
   'version.copied': 'Version kopiert',
   'deployment.switch': 'Zur Bereitstellung {name} wechseln',
   'deployment.current': 'Aktuelle Bereitstellung: {name}',
+  'modellaunch.backToMlt': 'Zurück zu MLT',
 } satisfies Record<keyof typeof en, string>
 
 /** Russian dictionary, checked against the English keys. */
@@ -134,6 +140,7 @@ export const ru = {
   'version.copied': 'Версия скопирована',
   'deployment.switch': 'Переключиться на развёртывание {name}',
   'deployment.current': 'Текущее развёртывание: {name}',
+  'modellaunch.backToMlt': 'Назад в MLT',
 } satisfies Record<keyof typeof en, string>
 
 /** Portuguese dictionary, checked against the English keys. */
@@ -153,4 +160,5 @@ export const pt = {
   'version.copied': 'Versão copiada',
   'deployment.switch': 'Mudar para a implantação {name}',
   'deployment.current': 'Implantação atual: {name}',
+  'modellaunch.backToMlt': 'Voltar ao MLT',
 } satisfies Record<keyof typeof en, string>

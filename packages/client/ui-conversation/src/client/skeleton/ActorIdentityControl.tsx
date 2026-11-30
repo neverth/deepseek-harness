@@ -53,7 +53,17 @@ export function ActorIdentityControl({ useLaunch, useActor, setActor, t }: Actor
   const popoverInputRef = useRef<HTMLInputElement>(null)
 
   const isModelLaunch = launch.template === 'modellaunch'
-  const requireSetup = isModelLaunch && actor === undefined
+  const embedded = typeof window !== 'undefined' && window.self !== window.top
+  const [waitingParent, setWaitingParent] = useState(() => embedded && actor === undefined)
+  useEffect(() => {
+    if (!waitingParent || actor !== undefined) {
+      if (waitingParent) setWaitingParent(false)
+      return
+    }
+    const timer = window.setTimeout(() => { setWaitingParent(false) }, 600)
+    return () => { window.clearTimeout(timer) }
+  }, [waitingParent, actor])
+  const requireSetup = isModelLaunch && actor === undefined && !waitingParent
 
   const close = useCallback(() => {
     setOpen(false)

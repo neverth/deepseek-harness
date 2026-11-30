@@ -146,8 +146,8 @@ export type { WorkspaceLaunch, WorkspaceLaunchTemplate } from './launch.ts'
 export {
   MODEL_LAUNCH_ACTOR_MAX_CHARS,
   MODEL_LAUNCH_ACTOR_STORAGE_KEY,
-  adoptModelLaunchActorFromUrl,
   createModelLaunchActorSource,
+  isTrustedActorOrigin,
   normalizeModelLaunchActor,
   readModelLaunchActor,
   validateModelLaunchActor,

@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 /**
  * Browser-local identity helper for `template=modellaunch`: validation,
- * normalization, localStorage persistence, and cross-tab sync.
+ * normalization, localStorage persistence, cross-tab sync, and trusted parent
+ * postMessage handoff without exposing identity in URLs.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   MODEL_LAUNCH_ACTOR_STORAGE_KEY,
-  adoptModelLaunchActorFromUrl,
   createModelLaunchActorSource,
+  isTrustedActorOrigin,
   normalizeModelLaunchActor,
   readModelLaunchActor,
   validateModelLaunchActor,
@@ -42,18 +43,15 @@ describe('modellaunch actor storage helper', () => {
     expect(readModelLaunchActor()).toBe('liyang.112')
     expect(listener).toHaveBeenCalledTimes(1)
 
-    // External same-tab write updates subscribed sources.
     writeModelLaunchActor('bob')
     expect(source.getSnapshot()).toBe('bob')
     expect(listener).toHaveBeenCalledTimes(2)
 
-    // Cross-tab storage event updates subscribed sources.
     window.localStorage.setItem(MODEL_LAUNCH_ACTOR_STORAGE_KEY, 'carol')
     window.dispatchEvent(new StorageEvent('storage', { key: MODEL_LAUNCH_ACTOR_STORAGE_KEY }))
     expect(source.getSnapshot()).toBe('carol')
     expect(listener).toHaveBeenCalledTimes(3)
 
-    // Clearing removes the key.
     expect(source.set('')).toBeUndefined()
     expect(readModelLaunchActor()).toBeUndefined()
     expect(window.localStorage.getItem(MODEL_LAUNCH_ACTOR_STORAGE_KEY)).toBeNull()
@@ -62,20 +60,34 @@ describe('modellaunch actor storage helper', () => {
     source.dispose()
   })
 
-  it('adopts actor/email query parameters on template=modellaunch and strips them from the URL', () => {
-    // Ordinary pages ignore actor query parameters.
-    window.history.replaceState({}, '', '/?actor=ignored')
-    expect(adoptModelLaunchActorFromUrl()).toBeUndefined()
-    expect(readModelLaunchActor()).toBeUndefined()
+  it('accepts actor handoff only from trusted postMessage origins and ignores URL query params', () => {
+    expect(isTrustedActorOrigin('https://mlt.gf.bytedance.net')).toBe(true)
+    expect(isTrustedActorOrigin('http://localhost:5173')).toBe(true)
+    expect(isTrustedActorOrigin('https://evil.example.com')).toBe(false)
 
-    // Modellaunch pages adopt and normalize actor/email and keep pathname/group/hash intact.
-    window.history.replaceState({}, '', '/api/v1/dsh/?template=modellaunch&group=custom%3A38&actor=liyang.112%40bytedance.com#sec')
+    // URL query parameters are no longer adopted so copied links cannot spoof identity.
+    window.history.replaceState({}, '', '/api/v1/dsh/?template=modellaunch&actor=spoofed')
     const source = createModelLaunchActorSource()
+    const listener = vi.fn()
+    source.subscribe(listener)
+    expect(source.getSnapshot()).toBeUndefined()
+
+    // Untrusted origin message is ignored.
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: 'https://evil.example.com',
+      data: { type: 'mlt:actor', actor: 'attacker' },
+    }))
+    expect(source.getSnapshot()).toBeUndefined()
+
+    // Trusted MLT origin message updates storage and notifies subscribers.
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: 'https://mlt.gf.bytedance.net',
+      data: { type: 'mlt:actor', actor: 'liyang.112@bytedance.com' },
+    }))
     expect(source.getSnapshot()).toBe('liyang.112')
     expect(readModelLaunchActor()).toBe('liyang.112')
-    expect(window.location.pathname).toBe('/api/v1/dsh/')
-    expect(window.location.search).toBe('?template=modellaunch&group=custom%3A38')
-    expect(window.location.hash).toBe('#sec')
+    expect(listener).toHaveBeenCalledTimes(1)
+
     source.dispose()
   })
 })

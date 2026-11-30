@@ -1,6 +1,6 @@
 /** Window-chrome controls for the fully hidden sidebar (frame shell.leading seat). */
 import {
-  IconNewChatOutlineRegular, IconPanelLeftOutlineRegular, Tooltip,
+  IconChevronLeftOutlineRegular, IconNewChatOutlineRegular, IconPanelLeftOutlineRegular, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 // Type-only: pulls the frame's shell.leading slot declaration.
@@ -35,6 +35,19 @@ export function HeaderLeadingControls({
   const newSessionLabel = grouped ? t('session.inGroup') : templateMode ? t('session.add') : t('session.new.label')
   return (
     <div className={css.controls}>
+      {templateMode && (
+        <Tooltip label={t('modellaunch.backToMlt')} delayMs={500}>
+          <a
+            href="https://mlt.gf.bytedance.net/"
+            target="_top"
+            className={css.iconButton}
+            aria-label={t('modellaunch.backToMlt')}
+            data-back-to-mlt=""
+          >
+            <IconChevronLeftOutlineRegular size={16} />
+          </a>
+        </Tooltip>
+      )}
       <Tooltip label={t('toggle.open')} shortcutKeys={shortcut?.keys} delayMs={500}>
         <button
           data-sidebar-opener

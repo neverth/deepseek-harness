@@ -22,7 +22,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 're
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import clsx from 'clsx'
 import {
-  FishLogo, IconAppsAddOutlineRegular, IconNewChatOutlineMedium, IconNewChatOutlineRegular,
+  FishLogo, IconAppsAddOutlineRegular, IconChevronLeftOutlineRegular, IconNewChatOutlineMedium, IconNewChatOutlineRegular,
   IconPanelLeftOutlineRegular, IconPinFillRegular, focusWithoutRing, isBehindModal, isDarwinDesktop, Menu, ShortcutKeys, Toast,
   Tooltip, useModalLayer, writeClipboard,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
@@ -375,6 +375,17 @@ export function SidebarRoot({
               </button>
             )
         })()}
+        {wide && templateMode && (
+          <a
+            href="https://mlt.gf.bytedance.net/"
+            target="_top"
+            className={clsx(css.backMlt, css.wide)}
+            data-back-to-mlt=""
+          >
+            <IconChevronLeftOutlineRegular size={14} />
+            <span>{t('modellaunch.backToMlt')}</span>
+          </a>
+        )}
         {!darwinDesktop && toggle}
       </div>
 
