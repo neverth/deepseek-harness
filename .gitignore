@@ -56,3 +56,6 @@ native/system/test/bin/
 # Node heap snapshots and fatal-error reports that the source launchers write to the repository root.
 /Heap.*.heapsnapshot
 /report.*.json
+
+# 本机运维配置：内网地址、开发机账号、会话 cookie 签名材料，不可入库
+dsh-phone-access/

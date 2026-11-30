@@ -13,6 +13,16 @@ export interface ConnectionConfig {
    * an entry here. A non-canonical or non-bare authority fails plugin load.
    */
   trustedHosts?: string[]
+  /**
+   * Whether `/api` and the index require the process token or a signed
+   * browser-session cookie. Default: true.
+   *
+   * False serves every request the Host/Origin fence already trusts, so any
+   * host that can reach the bind drives this agent with the launching
+   * account's permissions. Only a deployment whose network reachability is
+   * itself the access control may turn it off.
+   */
+  requireBrowserAuth?: boolean
   /** Maximum buffered JSON body for every `/api` request. Default: 300 MiB. */
   maxRequestBodyBytes?: number
 }
