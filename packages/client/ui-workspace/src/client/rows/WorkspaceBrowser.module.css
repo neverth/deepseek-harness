@@ -538,6 +538,14 @@
   margin-top: 0;
 }
 
+.subagentOverflowButton {
+  --dsh-workspace-indent: 18px;
+  min-height: 28px;
+  height: auto;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
 @media (hover: hover) {
   .sessionOverflowButton:hover {
     background: transparent;

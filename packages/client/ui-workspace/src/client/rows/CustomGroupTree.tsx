@@ -11,14 +11,59 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { WorkspaceBrowserProps } from '../contract/slots.ts'
 import type { CustomGroup } from '../stores.ts'
-import type { CustomGroupMembership, SessionNode, SessionOrderBy, SessionRowState } from '../tree.ts'
+import type { CustomGroupMembership, GroupNode, SessionNode, SessionOrderBy, SessionRowState } from '../tree.ts'
 import {
-  deriveCustomGroups, orderByRecency, owningCustomGroupKey, pinCurrentBlank, reconcileManualOrder, UNGROUPED_KEY,
+  deriveCustomGroups, orderByRecency, owningCustomGroupKey, pinCurrentBlank, reconcileManualOrder, rootSessionId, UNGROUPED_KEY,
 } from '../tree.ts'
 import { ProjectRowItem, SessionNodeItem } from './Rows.tsx'
 import { useDragAutoScroll, useNativeDragAcceptance, workspaceGroupHalf } from './drag-auto-scroll.ts'
 import { raiseWatermarks, requiredWatermark, SESSION_WATERMARK_BASE, watermarkRows } from './watermark.ts'
 import css from './WorkspaceBrowser.module.css'
+
+/** Direct children initially shown under each model-launch Session. */
+const SUBAGENT_ROW_LIMIT = 3
+
+type CustomGroupRow =
+  | { kind: 'session'; node: SessionNode }
+  | { kind: 'children'; parent: SessionNode; count: number; expanded: boolean }
+
+/** Limit each parent's direct children independently and keep its disclosure after the last visible child. */
+function limitedChildRows(sessions: readonly SessionNode[], expanded: ReadonlySet<SessionId>): CustomGroupRow[] {
+  const rows: CustomGroupRow[] = []
+  let index = 0
+  let parent = sessions[index]
+  while (parent !== undefined) {
+    rows.push({ kind: 'session', node: parent })
+    const children: SessionNode[] = []
+    let child = sessions[++index]
+    while (child?.subagent === true) {
+      children.push(child)
+      child = sessions[++index]
+    }
+    const isExpanded = expanded.has(parent.id)
+    for (const node of isExpanded ? children : children.slice(0, SUBAGENT_ROW_LIMIT)) {
+      rows.push({ kind: 'session', node })
+    }
+    if (children.length > SUBAGENT_ROW_LIMIT) {
+      rows.push({ kind: 'children', parent, count: children.length, expanded: isExpanded })
+    }
+    parent = child
+  }
+  return rows
+}
+
+/** Parent whose child is beyond the initial visible rows and needs revealing after navigation. */
+function hiddenChildParent(sections: readonly GroupNode[], target: SessionId | undefined): SessionId | undefined {
+  if (target === undefined) return undefined
+  for (const section of sections) {
+    let childIndex = 0
+    for (const node of section.sessions) {
+      childIndex = node.subagent === true ? childIndex + 1 : 0
+      if (node.id === target && childIndex > SUBAGENT_ROW_LIMIT) return node.parentId
+    }
+  }
+  return undefined
+}
 
 /** In-flight drag across hand-made sections: source section plus the current target. */
 interface GroupDragState {
@@ -232,10 +277,13 @@ export function CustomGroupTree({
   const current = panelActive
     ? undefined
     : Object.values(list.byId).find(session => (session.retainedBy.mainView ?? 0) > 0)?.id
-  const revealGroup = revealSessionId === undefined || !workspaceReady
+  const currentOwner = current === undefined ? undefined : rootSessionId(list, current)
+  const revealOwner = revealSessionId === undefined ? undefined : rootSessionId(list, revealSessionId)
+  const revealGroup = revealOwner === undefined || !workspaceReady
     ? undefined
-    : owningCustomGroupKey(groups, revealSessionId)
+    : owningCustomGroupKey(groups, revealOwner)
   const [storedWatermarks, setStoredWatermarks] = useState<Readonly<Record<string, number>>>({})
+  const [expandedChildren, setExpandedChildren] = useState<ReadonlySet<SessionId>>(() => new Set())
   const [watermarkMotionKey, setWatermarkMotionKey] = useState(0)
   const [drag, setDrag] = useState<GroupDragState | null>(null)
   const dropCommitted = useRef(false)
@@ -257,9 +305,9 @@ export function CustomGroupTree({
 
   useNativeDragAcceptance(drag !== null || orderDrag !== null)
   useDragAutoScroll(drag !== null || orderDrag !== null)
-  const currentGroup = current === undefined || !workspaceReady
+  const currentGroup = currentOwner === undefined || !workspaceReady
     ? undefined
-    : owningCustomGroupKey(groups, current)
+    : owningCustomGroupKey(groups, currentOwner)
   useEffect(() => {
     if (currentGroup === undefined || Object.hasOwn(groupExpansion, currentGroup)) return
     setGroupExpanded(currentGroup, true)
@@ -278,10 +326,22 @@ export function CustomGroupTree({
     }).filter(section => !templateMode || section.key !== UNGROUPED_KEY),
     [list, groups, rowState, statuses, expandedGroups, ungroupedSessionIds, orderBy, templateMode],
   )
+  const currentChildParent = templateMode ? hiddenChildParent(sections, current) : undefined
+  const revealChildParent = templateMode ? hiddenChildParent(sections, revealSessionId) : undefined
+  useEffect(() => {
+    if (currentChildParent === undefined && revealChildParent === undefined) return
+    setExpandedChildren((previous) => {
+      const next = new Set(previous)
+      if (currentChildParent !== undefined) next.add(currentChildParent)
+      if (revealChildParent !== undefined) next.add(revealChildParent)
+      return next.size === previous.size ? previous : next
+    })
+  }, [current, currentChildParent, revealSessionId, revealChildParent])
   const baselines = new Map(sections.map(section => [section.key, Math.max(SESSION_WATERMARK_BASE, requiredWatermark(
     section.sessions,
-    current,
-    section.key === revealGroup ? revealSessionId : undefined,
+    currentOwner,
+    section.key === revealGroup ? revealOwner : undefined,
+    templateMode,
   ))]))
   const requiredWatermarks = new Map(
     [...baselines].filter(([key]) => sections.some(section => section.key === key && section.expanded)),
@@ -346,11 +406,16 @@ export function CustomGroupTree({
   const rowKeys: string[] = sections.length === 0 ? ['empty'] : []
   const rendered = sections.map((section) => {
     const watermark = sessionWatermarks[section.key] ?? SESSION_WATERMARK_BASE
-    const collapsed = watermarkRows(section.sessions, baselines.get(section.key) ?? SESSION_WATERMARK_BASE)
-    const visible = watermarkRows(section.sessions, watermark)
+    const collapsed = watermarkRows(section.sessions, baselines.get(section.key) ?? SESSION_WATERMARK_BASE, templateMode)
+    const visible = watermarkRows(section.sessions, watermark, templateMode)
+    const entries: readonly CustomGroupRow[] = templateMode
+      ? limitedChildRows(visible.rows, expandedChildren)
+      : visible.rows.map(node => ({ kind: 'session', node }))
     const sessionsExpanded = visible.hiddenCount === 0
     rowKeys.push(`workspace:${section.key}`)
-    for (const node of visible.rows) rowKeys.push(`session:${node.id}`)
+    for (const entry of entries) {
+      rowKeys.push(entry.kind === 'session' ? `session:${entry.node.id}` : `children:${entry.parent.id}`)
+    }
     if (collapsed.hiddenCount > 0) rowKeys.push(`overflow:${section.key}`)
     const customGroupId = section.customGroupId
     const headerTargeted = drag?.over !== null && drag?.over !== undefined
@@ -449,16 +514,41 @@ export function CustomGroupTree({
         />
         {section.expanded && visible.rows.length > 0 && (
           <div role="group">
-            {visible.rows.map((node) => {
+            {entries.map((entry) => {
+              if (entry.kind === 'children') {
+                return (
+                  <button
+                    key={`children:${entry.parent.id}`}
+                    type="button"
+                    className={clsx(css.sessionOverflowButton, css.subagentOverflowButton)}
+                    data-row-key={`children:${entry.parent.id}`}
+                    aria-label={t('subagents.toggle.aria', { name: entry.parent.title || t('session.untitled') })}
+                    aria-expanded={entry.expanded}
+                    onClick={() => {
+                      setExpandedChildren((previous) => {
+                        const next = new Set(previous)
+                        if (entry.expanded) next.delete(entry.parent.id)
+                        else next.add(entry.parent.id)
+                        return next
+                      })
+                      setWatermarkMotionKey(seq => seq + 1)
+                    }}
+                  >
+                    {entry.expanded ? t('subagents.collapse') : t('subagents.expand', { n: entry.count })}
+                  </button>
+                )
+              }
+              const node = entry.node
               // A same-section drop stays inside the row's own pinned block; a
               // cross-section drop is a move and any row accepts it.
-              const accepts = drag !== null && (
+              const accepts = node.subagent !== true && drag !== null && (
                 drag.from !== section.key || (orderBy === 'manual' && drag.pinned === node.pinned)
               )
               return (
                 <SessionNodeItem
                   key={node.id}
                   node={node}
+                  runningOnly={templateMode}
                   currentId={current}
                   now={now}
                   onOpen={open}

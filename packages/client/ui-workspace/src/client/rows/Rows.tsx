@@ -358,6 +358,7 @@ function sessionStatuses(
     'pendingInteraction' | 'running' | 'runningSubagentCount' | 'completed' | 'failed' | 'awaitingAck'
   >,
   t: RowTranslate,
+  runningOnly = false,
 ): readonly [SessionStatus, ...SessionStatus[]] {
   const subagents: SessionStatus | undefined = node.runningSubagentCount === 0
     ? undefined
@@ -371,7 +372,8 @@ function sessionStatuses(
       ),
     }
   let pending: SessionStatus | undefined
-  switch (node.pendingInteraction) {
+  const pendingKind = runningOnly ? undefined : node.pendingInteraction
+  switch (pendingKind) {
     case 'approval':
       pending = {
         state: 'warning',
@@ -395,7 +397,7 @@ function sessionStatuses(
       break
     case undefined: break
     /* v8 ignore next -- closed PendingInteractionStatus union */
-    default: return assertNever(node.pendingInteraction)
+    default: return assertNever(pendingKind)
   }
   const completion: SessionStatus = node.failed
     ? { state: 'error', label: t('status.failed') }
@@ -406,10 +408,10 @@ function sessionStatuses(
     return subagents === undefined ? [primary] : [primary, subagents]
   }
   if (subagents !== undefined) return [subagents]
-  if (node.completed) return [completion]
+  if (!runningOnly && node.completed) return [completion]
   // The open cleared the stop marker as read; the row holds the confirmation
   // until the user dismisses it, so a mis-click cannot drop the reminder.
-  if (node.awaitingAck) return [{ state: 'warning', label: t('status.read'), ack: true }]
+  if (!runningOnly && node.awaitingAck) return [{ state: 'warning', label: t('status.read'), ack: true }]
   return [{ state: 'idle', label: t('status.idle') }]
 }
 
@@ -473,17 +475,18 @@ function PinnedIndicator({ t }: { t: RowTranslate }) {
  * section, and every relevant live status. The task section sits above the
  * status lines so they stay the card's trailing status line.
  */
-function SessionHoverContent({ node, cwd, now, renderSlot, t }: {
+function SessionHoverContent({ node, cwd, now, renderSlot, runningOnly, t }: {
   node: SessionNode
   /** Display working directory; absent omits the line. */
   cwd: string | undefined
   now: number
   renderSlot: RowRenderSlots
+  runningOnly: boolean
   t: RowTranslate
 }) {
   // Archived rows show live activity but suppress idle and unread reminders.
-  const statuses = sessionStatuses(node.archived ? { ...node, completed: false } : node, t)
-    .filter(status => !(node.archived && status.state === 'idle'))
+  const statuses = sessionStatuses(node.archived ? { ...node, completed: false } : node, t, runningOnly)
+    .filter(status => !(runningOnly && status.state === 'idle') && !(node.archived && status.state === 'idle'))
   return (
     <div className={css.hoverContent}>
       <div className={css.hoverTitle}>{displayTitle(node, t)}</div>
@@ -614,12 +617,14 @@ export function SearchResultItem({
  */
 export function SessionNodeItem({
   node, currentId, now, onOpen, onRenameRequest, onAcknowledge, renderSlot, renderFactorySlot, useContextMenuOpener,
-  useContextMenu, onReveal, drag, home, useSessionAccess, t,
+  useContextMenu, onReveal, drag, home, useSessionAccess, runningOnly = false, t,
 }: {
   useContextMenu: WorkspaceBrowserProps['useContextMenu']
   renderFactorySlot: WorkspaceBrowserProps['renderFactorySlot']
   useContextMenuOpener: WorkspaceBrowserProps['useContextMenuOpener']
   node: SessionNode
+  /** Show only own and child activity, omitting resting and attention markers from the row and hover card. */
+  runningOnly?: boolean
   currentId: string | undefined
   now: number
   onOpen: (id: SessionNode['id']) => void
@@ -644,15 +649,19 @@ export function SessionNodeItem({
   const row = node
   const title = displayTitle(node, t)
   const selected = node.id === currentId
-  const statuses = sessionStatuses(node, t)
+  const statuses = sessionStatuses(node, t, runningOnly)
   const primaryStatus = statuses[0]
   const showStatus = primaryStatus.state !== 'idle'
   // Archived rows hold their in-place grayed slot, so manual reorder cannot
   // move them. Pinned rows drag within the pinned block: the browser gates
   // their drop targets to fellow pinned rows.
-  const renamable = useSessionAccess(node.id, 'session/rename')
-  const reorderable = useSessionAccess(node.id, 'workspace/insertSessionBefore')
-  const draggable = drag !== undefined && !row.blank && !row.archived
+  const canRename = useSessionAccess(node.id, 'session/rename')
+  const canReorder = useSessionAccess(node.id, 'workspace/insertSessionBefore')
+  // Subagent children are view-only in the sidebar: the Host already denies
+  // their management routes, and the row never offers those actions.
+  const renamable = row.subagent !== true && canRename
+  const reorderable = row.subagent !== true && canReorder
+  const draggable = drag !== undefined && !row.blank && !row.archived && row.subagent !== true
   const reorderDraggable = draggable && reorderable
   // The row's gesture and its button share one opener id, so the conversation
   // title's menu for the same Session leaves this row unchanged.
@@ -679,6 +688,7 @@ export function SessionNodeItem({
       className={clsx(
         css.sessionRow, selected && css.selected, menuOpen && css.menuOpen,
         row.archived && css.archived,
+        row.subagent === true && css.subagentRow,
         drag?.marker === 'before' && css.dropBefore, drag?.marker === 'after' && css.dropAfter,
       )}
       role="treeitem"
@@ -687,7 +697,7 @@ export function SessionNodeItem({
       tabIndex={0}
 
       onClick={() => { onOpen(node.id) }}
-      {...getTriggerProps(row.blank ? undefined : { kind: 'session', value: { sessionId: node.id, displayTitle: row.title } }, { onKeyDown: (event) => {
+      {...getTriggerProps(row.blank || row.subagent === true ? undefined : { kind: 'session', value: { sessionId: node.id, displayTitle: row.title } }, { onKeyDown: (event) => {
         if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return
         if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
         event.preventDefault()
@@ -738,7 +748,7 @@ export function SessionNodeItem({
             onAcknowledge={onAcknowledge}
             t={t}
           />
-          : renderSlot('sidebar.session.row.leading', { sessionId: node.id }))}
+          : row.subagent === true || runningOnly ? null : renderSlot('sidebar.session.row.leading', { sessionId: node.id }))}
       </span>
       <span className={css.text}>
         <MarqueeText
@@ -778,14 +788,14 @@ export function SessionNodeItem({
           >
             {primaryStatus.trailingLabel ?? timeLabel(row.updatedAt, now, t)}
           </span>
-          {renderSlot('sidebar.session.row.trailing', { sessionId: node.id })}
+          {row.subagent !== true && renderSlot('sidebar.session.row.trailing', { sessionId: node.id })}
           {row.pinned && !row.archived && <PinnedIndicator t={t} />}
         </span>
       )}
       {/* The strip's clicks stay in the strip: the trigger and every
           row.action entry act without also opening the row, so an entry's
           button needs no propagation handling of its own. */}
-      {!row.blank && (
+      {!row.blank && row.subagent !== true && (
         <span className={css.rowActions} onClick={(e) => { e.stopPropagation() }}>
           {renderFactorySlot('contextMenu.button', {
             target: { kind: 'session', value: { sessionId: node.id, displayTitle: row.title } },
@@ -808,6 +818,7 @@ export function SessionNodeItem({
         cwd={row.cwd === undefined ? undefined : abbreviateHomePath(row.cwd, home)}
         now={now}
         renderSlot={renderSlot}
+        runningOnly={runningOnly}
         t={t}
       />}
       openDelayMs={800}

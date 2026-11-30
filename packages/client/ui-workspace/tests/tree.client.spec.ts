@@ -449,13 +449,14 @@ describe('deriveGroups', () => {
       view(['first']),
     )
 
-    expect(groups[0]!.sessions.map(node => node.id)).toEqual([parent.id, fork.id])
+    expect(groups[0]!.sessions.map(node => node.id)).toEqual([parent.id, subagent.id, fork.id, forkChild.id])
     expect(groups[0]!.sessionCount).toBe(2)
     expect(groups[0]!.sessions[0]).toMatchObject({ running: false, runningSubagentCount: 1 })
-    expect(groups[0]!.sessions[1]).toMatchObject({ running: false, runningSubagentCount: 1 })
+    expect(groups[0]!.sessions[1]).toMatchObject({ id: subagent.id, depth: 1, subagent: true, parentId: parent.id })
+    expect(groups[0]!.sessions[2]).toMatchObject({ running: false, runningSubagentCount: 1 })
     expect(deriveFlat(sessions, visibleSessionIds(sessions, noArchive, 'default'), noRows, noAttention)
       .map(node => [node.id, node.runningSubagentCount])).toEqual([
-      [parent.id, 1], [fork.id, 1],
+      [parent.id, 1], [subagent.id, 1], [fork.id, 1], [forkChild.id, 0],
     ])
     expect(searchResults(
       sessions, [workspace('first', ['parent', 'fork'])], 'parent', noArchive, 'default',

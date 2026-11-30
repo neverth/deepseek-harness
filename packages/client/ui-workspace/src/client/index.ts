@@ -53,7 +53,7 @@ import {
   type WorkspaceBrowserInjected, type WorkspacePickerInjected,
 } from './contract/slots.ts'
 import { createWorkspaceShortcutControls, installWorkspaceShortcuts } from './shortcuts.ts'
-import { readWorkspaceLaunch } from './launch.ts'
+import { NO_WORKSPACE_LAUNCH, readWorkspaceLaunch } from './launch.ts'
 import { UiWorkspaceService } from './navigation.ts'
 import { createWorkspaceViewStore } from './stores.ts'
 import { mirrorViewSnapshots } from './view-host.ts'
@@ -169,7 +169,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   // Local storage stays this browser's source of truth; the Host keeps the
   // newest snapshots so a lost browser copy stays recoverable. A page whose URL
   // names a group or template also adopts Host groups it does not hold yet.
-  const launch = readWorkspaceLaunch(window.location.search)
+  const launch = typeof window === 'undefined' ? NO_WORKSPACE_LAUNCH : readWorkspaceLaunch(window.location.search)
   ctx.effect(
     () => mirrorViewSnapshots(workspaces, viewInstance, launch),
     'ui-workspace: view snapshots',

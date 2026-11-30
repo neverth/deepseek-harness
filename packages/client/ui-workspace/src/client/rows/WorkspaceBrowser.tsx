@@ -255,7 +255,13 @@ function SessionTree({
   const statuses = useSessionStatus(s => s)
   const current = panelActive
     ? undefined
-    : currentRowSessionId(list)
+    : (() => {
+      const active = Object.values(list.byId).find(row => (row.retainedBy.mainView ?? 0) > 0)
+      return active?.origin === 'subagent' && active.parentId !== undefined && list.byId[active.parentId]?.origin !== 'subagent'
+        ? active.id
+        : currentRowSessionId(list)
+    })()
+  const currentOwner = panelActive ? undefined : currentRowSessionId(list)
   const revealGroup = revealSessionId === undefined || !workspaceReady
     ? undefined
     : owningGroupKey(workspaces, revealSessionId)
@@ -271,9 +277,9 @@ function SessionTree({
   const nativeDragActive = drag !== null || workspaceDrag !== null
   useNativeDragAcceptance(nativeDragActive)
   useDragAutoScroll(nativeDragActive)
-  const currentGroup = current === undefined || !workspaceReady
+  const currentGroup = currentOwner === undefined || !workspaceReady
     ? undefined
-    : owningGroupKey(workspaces, current)
+    : owningGroupKey(workspaces, currentOwner)
   useEffect(() => {
     if (current === undefined || currentGroup === undefined || Object.hasOwn(groupExpansion, currentGroup)) return
     setGroupExpanded(currentGroup, true)
@@ -315,7 +321,7 @@ function SessionTree({
   }, [groupExpansion, parents, revealGroup, setGroupExpanded])
   const baselines = new Map(groups.map(group => [group.key, Math.max(SESSION_WATERMARK_BASE, requiredWatermark(
     group.sessions,
-    current,
+    currentOwner,
     group.key === revealGroup ? revealSessionId : undefined,
   ))]))
   const foldedKeys = new Set(groups.filter(group => !group.expanded).map(group => group.key))
@@ -508,7 +514,7 @@ function SessionTree({
         // Session drag never leaves its browser-local account, and pinned
         // rows reorder only within their leading pinned block.
           const sameGroupDrag = drag !== null && drag.accountKey === group.key
-          const compatibleTarget = sameGroupDrag && drag.pinned === node.pinned
+          const compatibleTarget = node.subagent !== true && sameGroupDrag && drag.pinned === node.pinned
           const normalizeHalf = (half: 'before' | 'after'): 'before' | 'after' =>
             node.blank ? 'after' : half
           const dragProps = orderBy !== 'manual' ? undefined : {
@@ -645,7 +651,12 @@ function FlatList({
   useDragAutoScroll(drag !== null)
   const currentId = panelActive
     ? undefined
-    : currentRowSessionId(list)
+    : (() => {
+      const active = Object.values(list.byId).find(row => (row.retainedBy.mainView ?? 0) > 0)
+      return active?.origin === 'subagent' && active.parentId !== undefined && list.byId[active.parentId]?.origin !== 'subagent'
+        ? active.id
+        : currentRowSessionId(list)
+    })()
   const commitDrag = (activeDrag: DragState, over: NonNullable<DragState['over']>): void => {
     if (dropCommitted.current) return
     dropCommitted.current = true
@@ -668,7 +679,7 @@ function FlatList({
           <EmptySessions rowState={rowState} onLeaveArchivedOnly={onLeaveArchivedOnly} t={t} />
         )}
         {rows.map((node) => {
-          const active = drag !== null && drag.pinned === node.pinned
+          const active = node.subagent !== true && drag !== null && drag.pinned === node.pinned
           const normalizeHalf = (half: 'before' | 'after'): 'before' | 'after' =>
             node.blank ? 'after' : half
           return (

@@ -1027,16 +1027,16 @@ describe('WorkspaceBrowser', () => {
     }
   })
 
-  it('selects the parent row while the main view shows its subagent Session', () => {
+  it('selects the nested child row while the main view shows its direct subagent Session', () => {
     const child = summary('child', 0, { origin: 'subagent', parentId: sid('parent') })
     mount({
       useSessions: hook(sessionState([summary('parent', 2), summary('other', 1), child], { main: child.id })),
       useWorkspaces: hook(workspaceState([workspace('alpha', ['parent', 'other'])])),
     })
     const selected = (name: string) => screen.getByText(name).closest('[role="treeitem"]')?.getAttribute('aria-selected')
-    expect(selected('parent')).toBe('true')
+    expect(selected('child')).toBe('true')
+    expect(selected('parent')).toBe('false')
     expect(selected('other')).toBe('false')
-    expect(screen.queryByText('child')).toBeNull()
   })
 
   it('covers the current session and a parent with a running child', () => {
@@ -1056,7 +1056,7 @@ describe('WorkspaceBrowser', () => {
     fireEvent.click(screen.getByText('alpha'))
     expect(screen.getByText('session-7')).toBeTruthy()
     expect(screen.queryByText('session-8')).toBeNull()
-    expect(screen.queryByText('child')).toBeNull()
+    expect(screen.getByText('child')).toBeTruthy()
     rerender(b, { useSessions: hook(sessionState(items, { main: sid('session-8') })) })
     expect(screen.getByText('session-8')).toBeTruthy()
     expect(screen.queryByText('session-9')).toBeNull()
