@@ -16,6 +16,7 @@ import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/clie
 import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { ProductEventMap } from '@deepseek-ai/dsh-client-product-analytics/client'
+import type { WorkspaceLaunch } from '@deepseek-ai/dsh-client-ui-primitives/client'
 
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface SlotFactoryMap {
@@ -238,6 +239,8 @@ export type SidebarRootInjected = {
    * recent Workspace, or clear into the New Session pure view when none exist.
    */
   startSession: (workspaceId?: WorkspaceId) => void
+  /** Open an independent model-launch Session outside the selected group. */
+  startFreshSession: () => void
   /** Toggle the sidebar column through the layout service. */
   toggleSidebar: () => void
   /** Select the global panel addressed by a sidebar row. */
@@ -252,6 +255,8 @@ export type SidebarRootInjected = {
   trackEntryClick: (attributes: ProductEventMap['sidebar_menu_click']) => void
   /** Private reactive sources bound to framework selector hooks. */
   hooks: {
+    /** Current group and template, updated without remounting the sidebar. */
+    launch: ObservableSnapshot<WorkspaceLaunch>
     panels: ObservableSnapshot<readonly SidebarPanelMetadata[]>
     shortcuts: ObservableSnapshot<readonly ShortcutCatalogEntry[]>
     /** Ids of unpinned panel launchers held in memory until plugin reload. */

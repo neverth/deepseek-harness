@@ -5,7 +5,11 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SyncedConfig } from '@deepseek-ai/dsh-client-config/types'
 import type { ConversationConfig } from '../types.ts'
 import type { ISessions, SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
-import { IconPaperclipOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import {
+  IconPaperclipOutlineRegular,
+  NO_WORKSPACE_LAUNCH,
+  type WorkspaceLaunch,
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { createSnapshotStore, type BoundActions } from '@deepseek-ai/dsh-client-store'
 import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -78,6 +82,10 @@ const ABSENT_NOTICES = {
   getSnapshot: (): InputNotice | null => null,
   subscribe: () => () => {},
 }
+const FALLBACK_LAUNCH = {
+  getSnapshot: (): WorkspaceLaunch => NO_WORKSPACE_LAUNCH,
+  subscribe: () => () => {},
+}
 const ABSENT_BLOCK = {
   getSnapshot: (): ComposerBlock | undefined => undefined,
   subscribe: () => () => {},
@@ -113,6 +121,7 @@ function hostPathBridge(): HostPathBridge | undefined {
 }
 
 interface WorkspaceNavigation {
+  readonly launchState?: ConversationInjected['hooks']['launch']
   openSession(sessionId: SessionId): void
   openWorkspace(
     workspaceId: Parameters<ConversationShellInjected['openWorkspace']>[0],
@@ -366,7 +375,16 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
     },
     inject: (sessionId: SessionId | undefined): ConversationInjected => ({
       hooks: {
+        launch: workspaceNavigation.launchState ?? FALLBACK_LAUNCH,
         composerBlock: sessionId === undefined ? ABSENT_BLOCK : composerBlocks.storeFor(sessionId),
+      },
+      prefillPrompt: (text) => {
+        if (sessionId === undefined) return
+        const shell = inputHub.shell(sessionId)
+        // A submission in flight owns the draft until it settles.
+        if (shell.snapshot.phase !== 'plain') return
+        shell.setDraft(text)
+        shell.focus()
       },
       moveDraft: (nextId) => {
         if (sessionId !== undefined && nextId !== sessionId) {

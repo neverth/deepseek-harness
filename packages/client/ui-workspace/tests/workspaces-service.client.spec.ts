@@ -312,7 +312,7 @@ function bench(options: BenchOptions = {}) {
     directoryPicker.remote,
     workspaces,
     sessions,
-    view.actions,
+    view,
     notify,
     createSnapshotStore<number | undefined>(10),
   )
@@ -491,7 +491,7 @@ describe('UiWorkspaceService', () => {
     const owner = runtime.ctx.isolate('uiWorkspace').isolate('uiSession')
     owner.provide('uiSession', { sessionStatus: b.status } as never)
     const uiWorkspace = new UiWorkspaceService(
-      owner, b.directoryPicker.remote, b.workspaces, sessions, b.view.actions, b.notify,
+      owner, b.directoryPicker.remote, b.workspaces, sessions, b.view, b.notify,
       createSnapshotStore<number | undefined>(10),
     )
     uiWorkspace.openSession(sid('a'))

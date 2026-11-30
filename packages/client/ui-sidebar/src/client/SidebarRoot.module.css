@@ -102,6 +102,14 @@
   -webkit-app-region: no-drag;
 }
 
+:global([data-windows-titlebar]) .collapsed .freshSession + .newSession {
+  left: 80px;
+}
+
+:global(html[data-windows-titlebar]:has([data-sidebar-collapsed='true'])):has(.freshSession) {
+  --dsh-windows-menu-start: 116px;
+}
+
 :global([data-windows-titlebar]) .railIn .iconButton,
 :global([data-windows-titlebar]) .railIn .newSession {
   animation: none;

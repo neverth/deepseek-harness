@@ -3,7 +3,7 @@ import type { ReactNode, RefObject } from 'react'
 import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { FileUploadReceiptId } from '@deepseek-ai/dsh-client-file-upload/client'
-import type { FileDragActions, ImageLightboxLabels } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { FileDragActions, ImageLightboxLabels, WorkspaceLaunch } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { WorkspaceSnapshot } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type {
   MaybeSnapshotSelectorHook, ObservableSnapshot, SnapshotSelectorHook,
@@ -510,8 +510,13 @@ export interface ConversationInjected {
    * with a submission in flight stays where it is.
    */
   moveDraft: WorkspaceSessionAdopter
-  /** Session-addressed composer block source, or the stable absent source. */
-  hooks: { composerBlock: ObservableSnapshot<ComposerBlock | undefined> }
+  /** Replace the current Session's draft with a ready-made prompt. */
+  prefillPrompt: (text: string) => void
+  /** Reactive navigation and Session-addressed composer blocking. */
+  hooks: {
+    launch: ObservableSnapshot<WorkspaceLaunch>
+    composerBlock: ObservableSnapshot<ComposerBlock | undefined>
+  }
 }
 
 /** Business callbacks injected into the strict Session body. */

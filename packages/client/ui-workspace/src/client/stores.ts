@@ -50,6 +50,23 @@ type WorkspaceViewState = {
 /** Prefix that keeps a hand-made group id out of the Workspace id namespace. */
 const CUSTOM_GROUP_PREFIX = 'custom:'
 
+/**
+ * The id the next hand-made group takes, so a caller can address the group it
+ * is about to create without waiting for the store write.
+ * @param seq - current `customGroupSeq` of the view state.
+ * @returns the id `createCustomGroup` assigns next.
+ */
+export function nextCustomGroupId(seq: number): string {
+  return `${CUSTOM_GROUP_PREFIX}${seq + 1}`
+}
+
+/** One Host-stored group a fresh browser adopts into its local view. */
+export interface AdoptedGroup {
+  readonly id: string
+  readonly name: string
+  readonly sessionIds: readonly string[]
+}
+
 type SessionOrderSource = {
   members: Readonly<Record<string, readonly SessionId[]>>
   summaries: SessionListState['byId']
@@ -102,6 +119,11 @@ type WorkspaceViewActions = {
   ) => void
   setArchivedFilter: (draft: WorkspaceViewState, filter: ArchivedFilter) => void
   createCustomGroup: (draft: WorkspaceViewState, name: string) => void
+  /**
+   * Add hand-made groups the Host document names and this browser does not
+   * hold yet; local groups keep their names and member order.
+   */
+  adoptHostGroups: (draft: WorkspaceViewState, groups: readonly AdoptedGroup[]) => void
   renameCustomGroup: (draft: WorkspaceViewState, groupId: string, name: string) => void
   /** Drop one group and return its members to the custom mode's ungrouped bucket. */
   deleteCustomGroup: (draft: WorkspaceViewState, groupId: string) => void
@@ -210,13 +232,25 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
       },
       setArchivedFilter: (d, filter: ArchivedFilter) => { d.archivedFilter = filter },
       createCustomGroup: (d, name) => {
-        const id = `${CUSTOM_GROUP_PREFIX}${d.customGroupSeq + 1}`
+        const id = nextCustomGroupId(d.customGroupSeq)
         d.customGroupSeq += 1
         d.customGroups.push({ id, name })
         d.customMembers[id] = []
         // A fresh group opens: landing on a folded empty header would read as
         // a creation that did nothing.
         d.groupExpansion[id] = true
+      },
+      adoptHostGroups: (d, groups) => {
+        let seq = d.customGroupSeq
+        for (const group of groups) {
+          const match = /^custom:(\d+)$/u.exec(group.id)
+          if (match !== null) seq = Math.max(seq, Number(match[1]))
+          if (d.customGroups.some(existing => existing.id === group.id)) continue
+          d.customGroups.push({ id: group.id, name: group.name })
+          d.customMembers[group.id] = [...group.sessionIds]
+          d.groupExpansion[group.id] = true
+        }
+        d.customGroupSeq = seq
       },
       renameCustomGroup: (d, groupId, name) => {
         const group = d.customGroups.find(candidate => candidate.id === groupId)

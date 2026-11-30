@@ -27,8 +27,8 @@ const MOBILE_MAX = 768
 export function ConversationContent(props: ConversationContentProps) {
   const {
     sessionId, phase, hero, useSession, useSessions, useSessionStatus,
-    useWorkspaces, useInput, useComposerBlock, renderSlot, renderSlotChain,
-    moveDraft, t, useFactorySlot,
+    useWorkspaces, useInput, useComposerBlock, useLaunch, renderSlot, renderSlotChain,
+    moveDraft, prefillPrompt, t, useFactorySlot,
   } = props
   const session = useSession(snapshot => snapshot)
   const Views = useFactorySlot('views', ConversationSessionView)
@@ -192,6 +192,11 @@ export function ConversationContent(props: ConversationContentProps) {
   // bar is ONE session-maybe slot rendered unconditionally — inert is a prop,
   // not a different tree, so the textarea DOM survives the transition.
   const inert = sessionId === undefined || (hero && chipTitle === undefined)
+  // A templated launch drops the model-launch chrome. Its home form (no group)
+  // also fixes the Workspace and offers ready-made task prompts.
+  const launch = useLaunch(state => state)
+  const templateMode = launch.template === 'modellaunch'
+  const templateHome = templateMode && launch.groupId === undefined
   // A raised block is the same inert posture with the blocker's own reason:
   // one disabled textarea, never a second tree. The no-workspace state wins
   // when both hold — picking a workspace is the earlier prerequisite.
@@ -216,10 +221,31 @@ export function ConversationContent(props: ConversationContentProps) {
 
   const composerBar = (
     <div className={clsx(css.composerStack, hero && css.composerHero)}>
-      {hero && <HeroShell t={t} renderSlot={renderSlot} headline={props.headline} />}
-      {hero && heroWorkspaceRow}
+      {hero && (
+        <HeroShell
+          t={t}
+          renderSlot={renderSlot}
+          headline={props.headline}
+          brand={!templateMode}
+        />
+      )}
+      {hero && !templateHome && heroWorkspaceRow}
       {zone !== undefined && renderSlot('conversation.input.dock', zone)}
       {inputBar}
+      {hero && templateHome && (
+        <section className={css.recommendations} aria-label={t('hero.recommend.title')}>
+          <div className={css.recommendationsTitle}>{t('hero.recommend.title')}</div>
+          <button
+            type="button"
+            className={css.recommendationCard}
+            onClick={() => { prefillPrompt(t('hero.recommend.modelLaunch.prompt')) }}
+          >
+            <span className={css.recommendationName}>{t('hero.recommend.modelLaunch.title')}</span>
+            <span className={css.recommendationTag}>{t('hero.recommend.modelLaunch.tag')}</span>
+            <span className={css.recommendationReason}>{t('hero.recommend.modelLaunch.description')}</span>
+          </button>
+        </section>
+      )}
     </div>
   )
 

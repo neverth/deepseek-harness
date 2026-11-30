@@ -161,6 +161,7 @@ function mount(overrides: Partial<WorkspaceBrowserProps> = {}) {
     renameCustomGroup: (groupId: string, name: string) => { store.actions.renameCustomGroup(groupId, name) },
     deleteCustomGroup: (groupId: string) => { store.actions.deleteCustomGroup(groupId) },
     useDirectoryFlow: bindSnapshotSelector({ getSnapshot: () => true, subscribe: () => () => {} }),
+    useLaunch: selector => selector({ groupId: undefined, template: undefined }),
     useHostInfo: selector => selector({ home: undefined, isLoopback: true }),
     renderSlot: renderDirectoryFlowOnly,
     renderFactorySlot: renderMenuButton,

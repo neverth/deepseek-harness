@@ -22,13 +22,17 @@ export type HeaderLeadingControlsProps =
  * @returns the sidebar toggle, plus New Session on Desktop while access allows `session/create`.
  */
 export function HeaderLeadingControls({
-  toggleSidebar, startSession, trackEntryClick, useRemoteAccess, useShortcuts, t,
+  toggleSidebar, startSession, startFreshSession, trackEntryClick, useRemoteAccess, useShortcuts, useLaunch, t,
 }: HeaderLeadingControlsProps) {
   // A page whose access snapshot excludes starting a Session keeps only the sidebar toggle here.
   const canStartSession = useRemoteAccess('session/create')
   const desktop = document.documentElement.hasAttribute('data-platform')
   const shortcut = useShortcuts(rows => rows.find(row => row.id === 'sidebar.left.toggle'))
   const newShortcut = useShortcuts(rows => rows.find(row => row.id === 'session.new'))
+  const launch = useLaunch(state => state)
+  const templateMode = launch.template === 'modellaunch'
+  const grouped = templateMode && launch.groupId !== undefined
+  const newSessionLabel = grouped ? t('session.inGroup') : templateMode ? t('session.add') : t('session.new.label')
   return (
     <div className={css.controls}>
       <Tooltip label={t('toggle.open')} shortcutKeys={shortcut?.keys} delayMs={500}>
@@ -43,12 +47,22 @@ export function HeaderLeadingControls({
           <IconPanelLeftOutlineRegular size={16} />
         </button>
       </Tooltip>
+      {desktop && canStartSession && grouped && (
+        <Tooltip label={t('session.fresh')} delayMs={500}>
+          <button type="button" className={css.iconButton} aria-label={t('session.fresh')} onClick={() => {
+            trackEntryClick({ menu_name: 'new_session', position: 'titlebar' })
+            startFreshSession()
+          }}>
+            <IconNewChatOutlineRegular size={16} />
+          </button>
+        </Tooltip>
+      )}
       {desktop && canStartSession && (
-        <Tooltip label={t('session.new.label')} shortcutKeys={newShortcut?.keys} delayMs={500}>
+        <Tooltip label={newSessionLabel} shortcutKeys={newShortcut?.keys} delayMs={500}>
           <button
             type="button"
             className={css.iconButton}
-            aria-label={t('session.new.label')}
+            aria-label={newSessionLabel}
             aria-keyshortcuts={newShortcut?.aria}
             onClick={() => {
               trackEntryClick({ menu_name: 'new_session', position: 'titlebar' })

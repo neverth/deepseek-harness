@@ -168,12 +168,14 @@ export function SidebarRoot({
   drawer,
   animating,
   startSession,
+  startFreshSession,
   toggleSidebar,
   selectPanel,
   setPinned,
   trackEntryClick,
   useRemoteAccess,
   usePanels,
+  useLaunch,
   useEntryPins,
   useEntryActions,
   useShortcuts,
@@ -183,6 +185,14 @@ export function SidebarRoot({
   renderFactorySlot,
 }: SidebarRootComponentProps) {
   const panels = usePanels(snapshot => snapshot)
+  const launch = useLaunch(state => state)
+  // A templated launch is a dedicated view of one hand-made group, or the
+  // model-launch home when the URL names no group: the panel launchers,
+  // deployment switch, and settings entry would offer navigation out of it, so
+  // the shell drops them.
+  const templateMode = launch.template === 'modellaunch'
+  const grouped = templateMode && launch.groupId !== undefined
+  const newSessionLabel = grouped ? t('session.inGroup') : templateMode ? t('session.add') : t('session.new.label')
   const unpinned = useEntryPins(ids => ids)
   const activePanelId = usePanelInfo(info => info.activePanelId)
   const hasEntryActions = useEntryActions(registered => registered)
@@ -207,9 +217,10 @@ export function SidebarRoot({
     () => ({ useSectionScroller: scrollHandoff.useSectionScroller }), [scrollHandoff],
   )
   // The Windows titlebar hosts the New Session controls while the sidebar is collapsed.
-  const openNewSession = (): void => {
+  const openNewSession = (fresh = false): void => {
     trackEntryClick({ menu_name: 'new_session', position: windowsTitlebar && collapsed ? 'titlebar' : 'sidebar' })
-    startSession()
+    if (fresh) startFreshSession()
+    else startSession()
   }
   // The Windows caption menus occupy the strip to the right of these controls
   // (that is what --dsh-windows-menu-start reserves), so a right-side bubble
@@ -282,7 +293,7 @@ export function SidebarRoot({
         aria-keyshortcuts={shortcut?.aria}
         onClick={() => { toggleSidebar() }}
       >
-        {!wide && !windowsTitlebar && (
+        {!wide && !windowsTitlebar && !templateMode && (
           <span className={css.railMark} aria-hidden="true">
             {renderSlot('sidebar.brand.mark', { size: 24 }, { fallback: <FishLogo size={24} /> })}
           </span>
@@ -323,7 +334,7 @@ export function SidebarRoot({
             (the drag-row controls rule would subtract a button);
             the collapsed rail's logo is the expand toggle below instead.
             Mouse clicks on the local-build fallbacks copy the version instead. */}
-        {wide && (() => {
+        {wide && !templateMode && (() => {
           const identity = (
             <span className={css.brandIdentity} aria-hidden="true">
               <span className={css.brandMark}>
@@ -368,23 +379,36 @@ export function SidebarRoot({
       </div>
 
       {/* The label fades before the hover/focus shortcut, including on translucent backgrounds. */}
+      {canStartSession && grouped && (
+        <div className={css.newSessionRow}>
+          <Tooltip label={t('session.fresh')} delayMs={500} side={captionTooltipSide} disabled={wide}>
+            <button type="button" className={clsx(css.newSession, css.freshSession)}
+              aria-label={t('session.fresh')} onClick={() => { openNewSession(true) }}>
+              <span className={css.newSessionLabelMask}><span className={css.newSessionContent}>
+                {wide ? <IconNewChatOutlineMedium size={14} /> : <IconNewChatOutlineRegular size={windowsTitlebar ? 16 : 18} />}
+                {wide && <span className={clsx(css.newSessionLabel, css.wide)}>{t('session.fresh')}</span>}
+              </span></span>
+            </button>
+          </Tooltip>
+        </div>
+      )}
       {canStartSession && (
         <div className={css.newSessionRow}>
           {renderSlot('sidebar.session.action', { wide }, {
             children: (
-              <Tooltip label={t('session.new.label')} shortcutKeys={newShortcut?.keys} delayMs={500} side={captionTooltipSide} disabled={wide}>
+              <Tooltip label={newSessionLabel} shortcutKeys={newShortcut?.keys} delayMs={500} side={captionTooltipSide} disabled={wide}>
                 <button
                   type="button"
                   className={css.newSession}
-                  aria-label={t('session.new.label')}
+                  aria-label={newSessionLabel}
                   aria-keyshortcuts={newShortcut?.aria}
-                  onClick={openNewSession}
+                  onClick={() => { openNewSession() }}
                 >
                   <span className={css.newSessionLabelMask}><span className={css.newSessionContent}>
                     {wide
                       ? <IconNewChatOutlineMedium size={14} />
                       : <IconNewChatOutlineRegular size={windowsTitlebar ? 16 : 18} />}
-                    {wide && <span className={clsx(css.newSessionLabel, css.wide)}>{t('session.new')}</span>}
+                    {wide && <span className={clsx(css.newSessionLabel, css.wide)}>{templateMode ? newSessionLabel : t('session.new')}</span>}
                   </span></span>
                   {wide && newShortcut !== undefined && newShortcut.keys.length > 0 && <span className={css.newSessionShortcut} aria-hidden="true">
                     <ShortcutKeys keys={newShortcut.keys} />
@@ -402,7 +426,7 @@ export function SidebarRoot({
           className={css.scrollArea}
           data-sidebar-scrollport={wide ? '' : undefined}
         >
-          {panels.length > 0 && (
+          {!templateMode && panels.length > 0 && (
             <nav className={css.panelList} aria-label={t('panels.label')}>
               {panels.filter(({ id }) => id === FIXED_PANEL_ID || !hasEntryActions || !unpinned.includes(id)).map(({ id, label }) => (
                 <PanelRow
@@ -459,7 +483,7 @@ export function SidebarRoot({
             deployment's root. The button for the authority already serving
             this page is marked current and does nothing. */}
         <div className={css.deployments}>
-          {DEPLOYMENTS.map(({ name, url }) => {
+          {!templateMode && DEPLOYMENTS.map(({ name, url }) => {
             const current = isCurrentDeployment(url)
             return (
               <Tooltip
@@ -490,7 +514,7 @@ export function SidebarRoot({
           {renderSlot('sidebar.footer.action', { wide })}
         </div>
         <div className={css.settingsArea}>
-          {renderSlot('sidebar.settings', { wide })}
+          {!templateMode && renderSlot('sidebar.settings', { wide })}
         </div>
       </div>
     </div>

@@ -69,6 +69,25 @@ export function currentRowSessionId(list: SessionListState): SessionId | undefin
   return session?.id
 }
 
+/**
+ * Resolve the ordinary Session at the root of one subagent lineage.
+ * @param list - sessions list snapshot.
+ * @param sessionId - possibly nested Session.
+ * @returns the nearest ancestor that is not a subagent, or the input when its
+ * lineage is unknown or cyclic.
+ */
+export function rootSessionId(list: SessionListState, sessionId: SessionId): SessionId {
+  let current = sessionId
+  const visited = new Set<SessionId>()
+  while (!visited.has(current)) {
+    visited.add(current)
+    const summary = list.byId[current]
+    if (summary === undefined || summary.origin !== 'subagent' || summary.parentId === undefined) return current
+    current = summary.parentId
+  }
+  return current
+}
+
 /** One top-level session row in a group or the flat list. */
 export interface SessionNode {
   id: SessionId

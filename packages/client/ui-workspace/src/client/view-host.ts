@@ -12,6 +12,7 @@ import type {
   AgentGroupView, IWorkspaces, WorkspaceViewDocument,
 } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
+import { NO_WORKSPACE_LAUNCH, type WorkspaceLaunch } from './launch.ts'
 import type { WorkspaceViewInstance } from './stores.ts'
 
 /** How often one browser pushes its current view document to the Host. */
@@ -21,24 +22,38 @@ const SNAPSHOT_INTERVAL_MS = 5 * 60_000
 const GROUPS_DEBOUNCE_MS = 1_000
 
 /**
+ * Read the hand-made groups of one view store as the Host document.
+ * @param view - the browser's single view-store instance.
+ * @returns groups in display order with their members.
+ */
+export function agentGroupDocument(view: WorkspaceViewInstance): AgentGroupView[] {
+  const state = view.getSnapshot()
+  return state.customGroups.map(group => ({
+    id: group.id,
+    name: group.name,
+    sessionIds: (state.customMembers[group.id] ?? []).map(sessionId => SessionId(sessionId)),
+  }))
+}
+
+/**
  * Push this browser's view document and hand-made groups to the Host.
  * @param workspaces - Client Workspace service carrying the snapshot Remote methods.
  * @param view - the browser's single view-store instance.
+ * @param launch - page URL options. Group links adopt the Host's groups and
+ * merge the named group's members; template pages merge every group's members,
+ * including Sessions started through the task-launch endpoint.
  * @returns the disposer stopping the timer and subscription; it must run on plugin teardown.
  */
-export function mirrorViewSnapshots(workspaces: IWorkspaces, view: WorkspaceViewInstance): () => void {
+export function mirrorViewSnapshots(
+  workspaces: IWorkspaces,
+  view: WorkspaceViewInstance,
+  launch: WorkspaceLaunch = NO_WORKSPACE_LAUNCH,
+): () => void {
   let pushedGroups: string | undefined
   let groupTimer: ReturnType<typeof setTimeout> | undefined
   let pending: Promise<void> = Promise.resolve()
 
-  const groupDocument = (): AgentGroupView[] => {
-    const state = view.getSnapshot()
-    return state.customGroups.map(group => ({
-      id: group.id,
-      name: group.name,
-      sessionIds: (state.customMembers[group.id] ?? []).map(sessionId => SessionId(sessionId)),
-    }))
-  }
+  const groupDocument = (): AgentGroupView[] => agentGroupDocument(view)
 
   const pushGroups = (): void => {
     const groups = groupDocument()
@@ -77,6 +92,12 @@ export function mirrorViewSnapshots(workspaces: IWorkspaces, view: WorkspaceView
   const seedGroups = async (): Promise<void> => {
     const hostGroups = await workspaces.listGroups()
     if (hostGroups.length > 0) {
+      const template = launch.template === 'modellaunch'
+      if (template || launch.groupId !== undefined) view.actions.adoptHostGroups(hostGroups)
+      for (const group of hostGroups) {
+        if (!template && group.id !== launch.groupId) continue
+        for (const sessionId of group.sessionIds) view.actions.moveCustomMember(sessionId, group.id)
+      }
       // Record the local copy as already pushed so unrelated view changes do
       // not schedule a replacement of the Host's document.
       pushedGroups = JSON.stringify(groupDocument())

@@ -63,6 +63,8 @@ export type CustomGroupTreeProps = Pick<
   groups: readonly CustomGroupMembership[]
   /** Complete members of the ungrouped bucket in the selected order. */
   ungroupedSessionIds: readonly SessionId[]
+  /** Model-launch groups drop the ungrouped bucket and limit activity markers. */
+  templateMode: boolean
   /** Row order the sections follow; Last-updated ranks them by their newest member. */
   orderBy: SessionOrderBy
   rowState: SessionRowState
@@ -217,7 +219,7 @@ function reorderIds(
  * @returns the grouped list body and its group-rename dialog.
  */
 export function CustomGroupTree({
-  list, groups, ungroupedSessionIds, orderBy, rowState, empty,
+  list, groups, ungroupedSessionIds, templateMode, orderBy, rowState, empty,
   useSessionStatus, useSessionAccess, useWorkspaceAccess,
   open, onSessionRenameRequest, usePanelInfo, onAcknowledge,
   setSessionOrder, moveCustomMember, moveCustomGroup, workspaceReady, animationResetKey,
@@ -273,8 +275,8 @@ export function CustomGroupTree({
       expandedGroups,
       ungroupedOrder: ungroupedSessionIds,
       orderBy,
-    }),
-    [list, groups, rowState, statuses, expandedGroups, ungroupedSessionIds, orderBy],
+    }).filter(section => !templateMode || section.key !== UNGROUPED_KEY),
+    [list, groups, rowState, statuses, expandedGroups, ungroupedSessionIds, orderBy, templateMode],
   )
   const baselines = new Map(sections.map(section => [section.key, Math.max(SESSION_WATERMARK_BASE, requiredWatermark(
     section.sessions,

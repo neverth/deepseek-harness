@@ -381,6 +381,7 @@ function mount(
       useWorkspaces: bindSnapshotSelector(workspaces),
       ...allowAllAccess,
       useProjection: (() => undefined),
+      useLaunch: select => select({ groupId: undefined, template: undefined }),
       useComposerBlock: select => select(options.composerBlock),
       useInput,
       inputActions,
@@ -388,6 +389,7 @@ function mount(
       renderSlotChain,
       renderFactorySlot,
       moveDraft,
+      prefillPrompt: vi.fn(),
       t,
     }
     const useFactorySlot = ((name: string, fallback: (props: never) => ReactNode) => (
