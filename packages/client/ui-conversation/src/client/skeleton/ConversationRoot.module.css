@@ -122,8 +122,9 @@
   align-items: center;
   gap: 4px;
   min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
+  /* Wraps rather than clips: the current crumb below reads in full, and a long
+     title takes a second line instead of an ellipsis. */
+  flex-wrap: wrap;
 }
 
 .crumbSeg {
@@ -166,6 +167,12 @@
   font-weight: 500;
   color: var(--dsw-alias-label-primary);
   cursor: default;
+  /* The session the reader is in reads in full. An ancestor crumb is a link to
+     somewhere else and can afford an ellipsis, but this one names the page, so
+     it takes the width it needs and wraps instead of hiding its tail. */
+  max-width: none;
+  overflow: visible;
+  white-space: normal;
 }
 
 .headerActions {
@@ -209,6 +216,70 @@
   display: none;
 }
 
+/* Narrow header: the current crumb reads in full, so a squeezed row wraps it
+   instead of ellipsizing — leaving one character per line once the action
+   chips (workspace, team, subagents) and utilities take the width. Give the
+   title a full line of its own and let the chips take a second, horizontally
+   scrollable line; the title keeps an ellipsis rather than a vertical strip. */
+@container (max-width: 900px) {
+  .titleCluster {
+    flex-wrap: wrap;
+    row-gap: 2px;
+    align-items: flex-start;
+  }
+
+  .crumbs {
+    flex: 1 1 100%;
+    flex-wrap: nowrap;
+    overflow: hidden;
+  }
+
+  .crumbSeg {
+    flex: 0 1 auto;
+    overflow: hidden;
+  }
+
+  .crumb {
+    flex: 0 1 auto;
+  }
+
+  .crumbCurrent {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .headerActions {
+    flex: 1 1 100%;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    /* The row ends where the trailing controls begin; fade the chip that runs
+       past it instead of cutting it off. Content that fits is untouched. */
+    mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+  }
+
+  .headerActions::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* One line of chips that scrolls instead of wrapping into a third row. The
+     slot wrapper is `display: contents`, so its children are this row's flex
+     items; they keep their content width instead of wrapping into columns. */
+  .headerActions > * > * {
+    flex: none;
+  }
+}
+
+/* Phones: the chips cost a line the transcript needs more. The workspace,
+   team and subagent facts stay reachable from the sidebar and session menus. */
+@container (max-width: 480px) {
+  .headerActions {
+    display: none;
+  }
+}
+
 /* The tab row sits above the header paint so the active bar covers its rule. */
 .tabs {
   grid-column: 1 / -1;
@@ -225,9 +296,38 @@
   padding-left: 8px;
 }
 
+/* Phones and tablets keep the header to the title: the reader who wants the
+   view tabs reads on a desktop. The row stays in the DOM so the tab-strip
+   probes keep working; only the regression below changes. */
+@media (max-width: 1024px) {
+  .tabs {
+    display: none;
+  }
+
+  /* Without the tab row the header is a single line again. */
+  .header {
+    min-height: 0;
+    padding-bottom: 10px;
+  }
+}
+
 @media (max-width: 767px) {
   :global(html:not([data-platform])) .tabs {
     padding-left: 0;
+  }
+
+  /* The narrow column spends its width on the title, so the header keeps only
+     the clearance the trailing controls need. */
+  .header {
+    padding-right: 12px;
+  }
+
+  .headerUtilities {
+    margin-left: 8px;
+  }
+
+  .tabs {
+    margin-top: 6px;
   }
 }
 
@@ -732,4 +832,110 @@
 .root[data-phase='settling'] :where(:scope, *) .composerSeat,
 .embeddedBody[data-content-phase='settling'] :where(:scope, *) .composerSeat {
   visibility: hidden;
+}
+
+/* ---- Mobile regime (column <= MOBILE_MAX) ----
+   The docked composer leaves the flow behind a floating trigger; the hero
+   composer stays inline (it is the only thing a blank session can act on). */
+
+/* Narrow columns give the shared width axis the whole column: the 680px floor
+   would otherwise overflow it. */
+.body[data-mobile] {
+  --dsh-chat-content-width: var(--dsh-conversation-column-width, 100%);
+  --dsh-composer-side-clearance: 8px;
+}
+
+
+/* Collapsed: the seat keeps its measurements (the ResizeObserver still runs)
+   but takes no space and no clicks. */
+.composerSeat[data-composer-collapsed] {
+  visibility: hidden;
+  pointer-events: none;
+  height: 0;
+  overflow: hidden;
+}
+
+/* Opened over the transcript: a bottom sheet the transcript scrolls under.
+   No scrim — the user keeps reading and scrolling the messages they are
+   replying to, and the same pill that opened the sheet closes it.
+
+   Absolute against the conversation column, so the sheet rides the column's
+   visible floor instead of reading any keyboard measurement of its own. */
+.body[data-mobile][data-content-phase='active'] .composerSeat:not([data-composer-collapsed]) {
+  position: absolute;
+  right: 0;
+  bottom: env(safe-area-inset-bottom, 0px);
+  left: 0;
+  z-index: 12;
+  padding-top: 8px;
+  background: var(--dsw-alias-bg-base);
+  border-top: 0.5px solid var(--dsw-alias-border-l3);
+}
+
+/* The sheet floats over the scrollport, so the transcript reserves its height
+   (published by the seat's ResizeObserver) to keep the last message reachable
+   above it. */
+.body[data-mobile][data-content-phase='active'] .scrollBody:has(.composerSeat:not([data-composer-collapsed])) {
+  padding-bottom: var(--dsh-composer-height, 0px);
+}
+
+/* Collapsed, the seat measures zero but the floating "输入" pill still covers
+   20px-from-floor + 48px height; reserve that band plus clearance so the last
+   message's action row never finishes underneath the pill. */
+.body[data-mobile][data-content-phase='active'] .scrollBody:has(.composerSeat[data-composer-collapsed]) {
+  padding-bottom: 84px;
+}
+
+/* ONE floating pill owns both directions: bottom-right of the column, on the
+   send button's blue pair with a white label. Tapping it opens the composer;
+   tapping the same spot closes it. */
+.composerTrigger {
+  /* Absolute for the same reason as the sheet: the column is already the
+     visible region, so its floor is above the keyboard. */
+  position: absolute;
+  right: 16px;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 20px);
+  z-index: 13; /* above the sheet (12): it rides on the sheet's top edge while open */
+  display: grid;
+  place-items: center;
+  height: 48px;
+  min-width: 48px;
+  padding: 0 24px;
+  border: none;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--dsw-alias-button-info-fill);
+  /* The on-color alias stays white on the blue fill in both themes, matching
+     the send circle. */
+  color: var(--dsw-alias-label-on-color);
+  font-size: 15px;
+  line-height: 20px;
+  box-shadow: var(--dsw-elevation-soft);
+  cursor: pointer;
+  /* Travels with the sheet rather than jumping: the open state only changes
+     `bottom` and the horizontal padding. */
+  transition:
+    bottom var(--ds-transition-duration-slow) var(--ds-ease-in-out),
+    padding var(--ds-transition-duration-slow) var(--ds-ease-in-out);
+}
+
+@media (hover: hover) {
+  .composerTrigger:hover {
+    background: var(--dsw-alias-button-info-hover);
+  }
+}
+
+/* Open: the same pill sits just above the sheet it opened, shrunk to its
+   chevron so it covers as little of the composer as possible. */
+.composerTrigger[data-composer-open] {
+  bottom: calc(
+    env(safe-area-inset-bottom, 0px) + var(--dsh-composer-height, 0px) + 12px
+  );
+  padding: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composerTrigger {
+    transition: none;
+  }
 }

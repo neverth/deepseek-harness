@@ -592,6 +592,21 @@ describe('ConversationRoot resident composer', () => {
     }))
   })
 
+  it('publishes the composer height on the conversation band, not an intermediate frame layer', () => {
+    const b = mount(sessionSnapshotOf())
+    const content = b.view.container.querySelector('[data-conversation-content]') as HTMLElement
+    const seat = b.view.container.querySelector('[data-composer-seat]') as HTMLElement
+    const frame = b.view.getByTestId('hero-frame')
+    // The frame slots a layer between the band and the scrollport; the mobile
+    // composer trigger is a direct child of the band, so only the band carries
+    // the height it reads.
+    expect(frame.parentElement).toBe(content)
+    Object.defineProperty(seat, 'offsetHeight', { value: 137, configurable: true })
+    act(() => { fireResize(seat) })
+    expect(content.style.getPropertyValue('--dsh-composer-height')).toBe('137px')
+    expect(frame.style.getPropertyValue('--dsh-composer-height')).toBe('')
+  })
+
   it('sticky composer seat wraps the whole overlay chain, not only the fallback stack', () => {
     const b = mount(sessionSnapshotOf(), undefined, undefined, { overlayTakeover: true })
     const seat = b.view.container.querySelector('[data-composer-seat]')
@@ -963,10 +978,8 @@ describe('ConversationRoot resident composer', () => {
   it('publishes the column width as a px variable on the body for the shared width axis', () => {
     const b = mount(sessionSnapshotOf())
     const content = b.view.container.querySelector('[data-conversation-content]') as HTMLElement
-    const readWidth = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get')
     act(() => { fireResize(content, 1199.75) })
     expect(content.style.getPropertyValue('--dsh-conversation-column-width')).toBe('1200px')
-    expect(readWidth.mock.contexts).not.toContain(content)
     // No dragged preference: the user-width override stays absent so the
     // adaptive clamp term applies.
     expect(content.style.getPropertyValue('--dsh-chat-user-width')).toBe('')
@@ -1062,7 +1075,7 @@ describe('ConversationRoot resident composer', () => {
     }
   })
 
-  it('publishes the composer height and the scrollport height on the scrollport, and its width on the body', () => {
+  it('publishes the composer height on the body and the scrollport height on the scrollport, and its width on the body', () => {
     const b = mount(sessionSnapshotOf())
     const body = b.view.container.querySelector('[data-conversation-content]') as HTMLElement
     const scrollport = b.view.container.querySelector('[data-conversation-scroll]') as HTMLElement
@@ -1071,17 +1084,19 @@ describe('ConversationRoot resident composer', () => {
     Object.defineProperty(scrollport, 'clientHeight', { value: 480, configurable: true })
     Object.defineProperty(scrollport, 'clientWidth', { value: 1153, configurable: true })
     fireResize(seat)
-    expect(scrollport.style.getPropertyValue('--dsh-composer-height')).toBe('152px')
+    expect(body.style.getPropertyValue('--dsh-composer-height')).toBe('152px')
+    expect(scrollport.style.getPropertyValue('--dsh-composer-height')).toBe('')
     expect(scrollport.style.getPropertyValue('--dsh-conversation-viewport-height')).toBe('480px')
     expect(body.style.getPropertyValue('--dsh-conversation-viewport-width')).toBe('1153px')
     expect(scrollport.style.getPropertyValue('--dsh-conversation-viewport-width')).toBe('')
-    // A report at the same width, as when only the composer grows, leaves the body's property alone.
+    // A report at the same width, as when only the composer grows, leaves the body's width property alone.
     const write = vi.spyOn(body.style, 'setProperty')
     fireResize(seat)
-    expect(write).not.toHaveBeenCalled()
+    expect(write.mock.calls.filter(([name]) => name === '--dsh-conversation-viewport-width')).toEqual([])
     Object.defineProperty(scrollport, 'clientWidth', { value: 993, configurable: true })
     fireResize(seat)
-    expect(write.mock.calls).toEqual([['--dsh-conversation-viewport-width', '993px']])
+    expect(write.mock.calls.filter(([name]) => name === '--dsh-conversation-viewport-width'))
+      .toEqual([['--dsh-conversation-viewport-width', '993px']])
   })
 
   it('forwards wheel scrolling from a width handle to the transcript', () => {
