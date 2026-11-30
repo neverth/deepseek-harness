@@ -275,14 +275,14 @@ describe('workspace browser rows', () => {
     const view = render(<SessionNodeItem node={idle} currentId={undefined} now={0} onOpen={vi.fn()} t={t} />)
     // The cell is the row's first element and holds nothing while the row is
     // idle without an occupant; the title, whose text sits in an inner span, follows it.
-    const cell = screen.getByText('Flat Session').parentElement?.previousElementSibling
+    const cell = screen.getByRole('treeitem').firstElementChild
     expect(cell?.className).toMatch(/slot/)
     expect(cell?.children).toHaveLength(0)
 
     view.rerender(<SessionNodeItem node={{ ...idle, running: true }} currentId={undefined} now={0}
       onOpen={vi.fn()} t={t} />)
     // A row that gains a state dot keeps that dot in the same cell.
-    expect(screen.getByText('Flat Session').parentElement?.previousElementSibling?.querySelector('[data-state="ongoing"]')).toBeTruthy()
+    expect(cell?.querySelector('[data-state="ongoing"]')).toBeTruthy()
   })
 
   it('renders a selected content-search row and opens only its session', () => {
@@ -317,14 +317,14 @@ describe('workspace browser rows', () => {
     }
     const denied = vi.fn(() => false)
     const view = render(<SearchResultItem result={result} currentId={undefined}
-      onOpen={vi.fn()} onUnarchive={vi.fn()} useSessionAccess={denied} t={t} />)
+      onOpen={vi.fn()} onUnarchive={vi.fn()} onAcknowledge={vi.fn()} useSessionAccess={denied} t={t} />)
     expect(denied).toHaveBeenCalledWith(result.id, 'workspace/unarchiveSession')
     expect(view.queryByRole('button', { name: zh['menu.unarchiveSession'] })).toBeNull()
     cleanup()
     // The allowed answer renders the same verb.
     const allowed = vi.fn(() => true)
     const restored = render(<SearchResultItem result={result} currentId={undefined}
-      onOpen={vi.fn()} onUnarchive={vi.fn()} useSessionAccess={allowed} t={t} />)
+      onOpen={vi.fn()} onUnarchive={vi.fn()} onAcknowledge={vi.fn()} useSessionAccess={allowed} t={t} />)
     expect(restored.getByRole('button', { name: zh['menu.unarchiveSession'] })).toBeTruthy()
   })
 
@@ -508,9 +508,11 @@ describe('workspace browser rows', () => {
     const done = renderRow({ completed: true })
     expect(done.container.querySelector('[data-state="done"]')).not.toBeNull()
     done.unmount()
-    // Running wins the slot: the ongoing dot takes precedence over the unread dot.
-    const running = renderRow({ completed: true, failed: false, running: true })
-    expect(running.container.querySelector('[data-state="ongoing"]')).not.toBeNull()
+    // Running wins the slot: the animated ongoing dot, no done dot.
+    const running = renderRow({ completed: true, running: true })
+    const runningMarker = running.container.querySelector('[data-state="ongoing"]')
+    expect(runningMarker?.getAttribute('width')).toBe('16')
+    expect(runningMarker?.getAttribute('height')).toBe('16')
     expect(running.container.querySelector('[data-state="done"]')).toBeNull()
     running.unmount()
     // Descendant activity also wins until the last running descendant stops.
@@ -636,6 +638,26 @@ describe('workspace browser rows', () => {
     view.rerender(<ProjectRowItem group={group} onToggle={onToggle} onCreate={vi.fn()} t={t}
       useContextMenuOpener={select => select(opener)} />)
     expect(screen.getByRole('treeitem').className).toContain(rowCss.menuOpen)
+  })
+
+  it('keeps a custom group menu open and its action strip visible while the menu is used', () => {
+    const onToggle = vi.fn()
+    const onRename = vi.fn()
+    const group: GroupNode = {
+      key: 'custom:1', workspaceId: undefined, customGroupId: 'custom:1', cwd: undefined,
+      createdAt: undefined, label: 'Group', sessionCount: 0, expanded: true,
+      containsCurrent: false, sessions: [],
+    }
+    render(<ProjectRowItem group={group} onToggle={onToggle} onCreate={vi.fn()}
+      actions={{ rename: onRename, delete: vi.fn() }} t={t} />)
+    const row = screen.getByRole('treeitem')
+    fireEvent.click(screen.getByRole('button', { name: '分组“Group”的操作' }))
+    // The menu lives in a portal outside the row: the row must keep its action
+    // strip visible, and opening the menu must not toggle the group.
+    expect(row.className).toContain(rowCss.menuOpen)
+    expect(onToggle).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('menuitem', { name: '重命名' }))
+    expect(onRename).toHaveBeenCalledOnce()
   })
 
   it('workspace row offers only the actions its Workspace access snapshot allows', () => {
@@ -893,7 +915,7 @@ describe('workspace browser rows', () => {
   describe('Session hover-card working directory', () => {
     const located: SessionNode = {
       id: sid('s-cwd'), title: 'Located', blank: false, running: false,
-      runningSubagentCount: 0, completed: false, failed: false, updatedAt: 0, pinned: false, archived: false,
+      runningSubagentCount: 0, completed: false, failed: false, awaitingAck: false, updatedAt: 0, pinned: false, archived: false,
       cwd: '/home/u/project',
     }
     function hoverCard(node: SessionNode): void {
@@ -1103,9 +1125,9 @@ describe('workspace browser rows', () => {
       expect(row.querySelector('[data-state="warning"]')).toBeTruthy()
       expect(row.querySelector('[data-state="ongoing"]')).toBeNull()
       expect(row.textContent).toContain(label)
-      expect(title.nextElementSibling?.textContent).toBe(compactLabel)
+      expect(title.parentElement?.nextElementSibling?.textContent).toBe(compactLabel)
       expect(rowCss.timestamp).toBeTypeOf('string')
-      expect(title.nextElementSibling?.firstElementChild?.classList.contains(rowCss.timestamp!)).toBe(false)
+      expect(title.parentElement?.nextElementSibling?.firstElementChild?.classList.contains(rowCss.timestamp!)).toBe(false)
       expect(row.querySelector('[class*="time"]')?.getAttribute('aria-hidden')).toBe('true')
       expect(row.textContent).not.toContain('刚刚')
 
@@ -1135,7 +1157,7 @@ describe('workspace browser rows', () => {
     }
     render(<SessionNodeItem node={node} currentId={undefined} now={0} onOpen={vi.fn()} t={tEn} />)
     const row = screen.getByRole('treeitem')
-    expect(screen.getByText('Needs input').parentElement?.nextElementSibling?.textContent).toBe(compactLabel)
+    expect(row.children[2]?.textContent).toBe(compactLabel)
     expect(screen.getByText(compactLabel).getAttribute('aria-hidden')).toBe('true')
     expect(row.textContent).not.toContain('now')
   })
@@ -1157,7 +1179,7 @@ describe('workspace browser rows', () => {
     }
   })
 
-  it('unread hover card identifies the reminder without claiming successful completion', () => {
+  it('unread hover card identifies the observed completion', () => {
     vi.useFakeTimers()
     try {
       const node: SessionNode = {
@@ -1168,7 +1190,7 @@ describe('workspace browser rows', () => {
       fireEvent.pointerEnter(screen.getByRole('treeitem').parentElement as HTMLElement)
       act(() => { vi.advanceTimersByTime(800) })
       // Row's visually-hidden reminder label plus the hover card's status line.
-      expect(screen.getAllByText('未读')).toHaveLength(2)
+      expect(screen.getAllByText('已完成')).toHaveLength(2)
     } finally {
       vi.useRealTimers()
     }

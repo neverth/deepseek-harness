@@ -48,17 +48,22 @@ import {
   type ArchiveSessionInjected, type DirectoryFlowSlotName, type ForkSessionInjected, menuOpenStateFactory, type PinSessionInjected,
   type SessionArchiveConfirmInjected, type SessionArchiveConfirmRequest,
   type RenameSessionInjected, type RowToast, type RowToastInjected, type RowToastState, type SessionRenameDialogInjected,
-  type WorkspaceActionRequest, type SessionIdInjected, type WorkspaceBrowserInjected, type WorkspacePickerInjected,
+  type WorkspaceActionRequest, type SessionIdInjected,
+  type GroupPickerInjected, type MoveToGroupInjected, type MoveToGroupRequest,
+  type WorkspaceBrowserInjected, type WorkspacePickerInjected,
 } from './contract/slots.ts'
 import { createWorkspaceShortcutControls, installWorkspaceShortcuts } from './shortcuts.ts'
 import { UiWorkspaceService } from './navigation.ts'
 import { createWorkspaceViewStore } from './stores.ts'
+import { mirrorViewSnapshots } from './view-host.ts'
 import { WorkspaceBrowser } from './rows/WorkspaceBrowser.tsx'
 import { ArchiveSessionRowButton, SessionArchiveConfirmDialog } from './session-actions/ArchiveSession.tsx'
 import { derive } from './session-actions/derived.ts'
 import { registerSessionMenus } from './session-actions/context-menus.tsx'
+import { GroupPickerDialog, MoveToGroupMenuItem } from './session-actions/MoveToGroupSession.tsx'
 import { PinSessionRowButton } from './session-actions/PinSession.tsx'
 import { SessionRenameDialog } from './session-actions/RenameSession.tsx'
+import { RefreshTitle, type RefreshTitleInjected } from './RefreshTitle.tsx'
 import { RowActionToast } from './session-actions/RowActionToast.tsx'
 import { registerToasts } from './toast/register.ts'
 import { WorkspacePicker, WorkspacePickerFactory } from './WorkspacePicker.tsx'
@@ -160,6 +165,9 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   // view order through the same instance the renderer hands the browser.
   const viewHandle = createWorkspaceViewStore()
   const viewInstance = viewHandle.create()
+  // Local storage stays this browser's source of truth; the Host keeps the
+  // newest snapshots so a lost browser copy stays recoverable.
+  ctx.effect(() => mirrorViewSnapshots(workspaces, viewInstance), 'ui-workspace: view snapshots')
   const viewStore: typeof viewHandle = { ...viewHandle, create: () => viewInstance }
   const rowToast = createSnapshotStore<RowToastState | null>(null)
   let toastSeq = 0
@@ -206,12 +214,23 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   const markSession = (sessionId: SessionId, unread: boolean): void => {
     ctx.uiSession.sessionStatus.mark(sessionId, unread).catch(() => { notify({ kind: 'readingFailed' }) })
   }
+  // Hand-made groups reach the row actions through a projection rather than as
+  // values: an inject result is memoized for its registration's lifetime, so a
+  // list read there would freeze at whatever the first render saw.
+  const customGroupOptions = derive(viewInstance, snapshot => snapshot.customGroups.map(group => ({
+    id: group.id,
+    name: group.name,
+    sessionIds: snapshot.customMembers[group.id] ?? [],
+  })))
   // Plugin-private facts the row actions and their overlay surfaces share:
   // the pending rename request and the notice on display. Each business
   // writes through its own injected callback and the surface reads through
   // its bound hook.
   const renameRequest = derive(shortcutControls.state, state => state.renameTarget)
   const archiveRequest = createSnapshotStore<SessionArchiveConfirmRequest | null>(null)
+  // Hand-made membership has no Host behind it, so the move request is the one
+  // row action whose whole effect stays in this browser.
+  const moveRequest = createSnapshotStore<MoveToGroupRequest | null>(null)
   const requestSessionRename = shortcutControls.rename
   const unarchiveSession = (sessionId: SessionId): void => {
     uiWorkspace.unarchiveSession(sessionId).catch((reason: unknown) => {
@@ -300,6 +319,15 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     },
   })
   const renameInjected = (): RenameSessionInjected => ({ requestSessionRename })
+  const moveToGroupInjected = (): MoveToGroupInjected => ({
+    hooks: { customGroups: customGroupOptions },
+    requestMoveToGroup: (sessionId, displayTitle) => { moveRequest.set({ sessionId, displayTitle }) },
+  })
+  const groupPickerInjected = (): GroupPickerInjected => ({
+    hooks: { moveRequest, customGroups: customGroupOptions },
+    settleMoveToGroup: () => { moveRequest.set(null) },
+    moveSessionToGroup: (sessionId, groupId) => { viewInstance.actions.moveCustomMember(sessionId, groupId) },
+  })
   const renameDialogInjected = (): SessionRenameDialogInjected => ({
     hooks: { renameRequest },
     settleSessionRename: shortcutControls.closeRename,
@@ -357,6 +385,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     searchResultLimit: sessions.searchResultLimit,
     requestSessionRename,
     notifyArchivedNotOpenable: () => { notify({ kind: 'archivedNotOpenable' }) },
+    acknowledgeCompletion: (sessionId) => { ctx.uiSession.sessionStatus.acknowledgeCompletion(sessionId) },
     renameWorkspace: async (workspaceId, title) => { await workspaces.rename(workspaceId, title) },
     deleteWorkspace: async (workspaceId) => { await workspaces.delete(workspaceId) },
     insertWorkspaceBefore: async (workspaceId, beforeWorkspaceId) => {
@@ -364,6 +393,9 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     },
     unarchiveSession: async (sessionId) => { await uiWorkspace.unarchiveSession(sessionId) },
     createWorkspace: input => workspaces.create(input),
+    createCustomGroup: (name) => { viewInstance.actions.createCustomGroup(name) },
+    renameCustomGroup: (groupId, name) => { viewInstance.actions.renameCustomGroup(groupId, name) },
+    deleteCustomGroup: (groupId) => { viewInstance.actions.deleteCustomGroup(groupId) },
     requestSearch: shortcutControls.search,
     requestAddWorkspace: shortcutControls.add,
     closeAddWorkspace: shortcutControls.closeAdd,
@@ -375,6 +407,35 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     createWorkspace: input => workspaces.create(input),
     hooks: { directoryFlow },
   })
+  // The title is a Host projection reached through the Session object layer,
+  // so the composer control asks through this closure and never sees ctx.
+  // A refusal is reported here: the control's own state can only say
+  // "unchanged", which would read as a dead click.
+  const refreshTitleInjected = (): RefreshTitleInjected => ({
+    refreshTitle: async (sessionId) => {
+      try {
+        const result = await sessions.using(
+          sessionId,
+          { source: 'workspaceOperation' },
+          reference => reference.binding.session.refreshTitle(),
+        )
+        return result.ok && result.value.title !== undefined
+      } catch (reason: unknown) {
+        console.warn('session title refresh rejected:', reason)
+        notify({ kind: 'titleRefreshFailed' })
+        return false
+      }
+    },
+  })
+  // The composer's leading row puts this trigger right after the permission
+  // chip, so a title refresh reads as a composer control rather than a row action.
+  ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
+    name: 'conversation.input.left',
+    id: 'refresh-title',
+    order: 100,
+    locale: NS,
+    inject: refreshTitleInjected,
+  }, RefreshTitle))
   // Each registration declares its owned children in the same call; slot
   // injection follows both the owner and declaration HMR lifetimes.
   ctx.slots.inject('sidebar.workspaces', () => ctx.slots.register(
@@ -403,6 +464,12 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     ...pinInjected(), ...archiveInjected(), ...renameInjected(), ...forkInjected(), ...sessionIdInjected(),
     markSession,
   })
+  // The move-to-group entry predates the structured menu service: it stays a
+  // legacy Slot entry, rendered by the Session menu adapter after the built-in
+  // rows.
+  ctx.slots.inject('sidebar.workspaces.session.menu.item', () =>
+    ctx.slots.register({ name: 'sidebar.workspaces.session.menu.item', id: 'move-to-group', order: 250, locale: NS, inject: moveToGroupInjected }, MoveToGroupMenuItem),
+  )
   ctx.slots.inject('sidebar.workspaces.session.row.action', function* () {
     yield ctx.slots.register({ name: 'sidebar.workspaces.session.row.action', id: 'archive', order: 100, locale: NS, inject: archiveInjected }, ArchiveSessionRowButton)
     yield ctx.slots.register({ name: 'sidebar.workspaces.session.row.action', id: 'pin', order: 200, locale: NS, inject: pinInjected }, PinSessionRowButton)
@@ -413,6 +480,9 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     yield ctx.slots.register({
       name: 'shell.overlay', id: 'workspace.session-rename', locale: NS, inject: renameDialogInjected,
     }, SessionRenameDialog)
+    yield ctx.slots.register({
+      name: 'shell.overlay', id: 'workspace.group-picker', locale: NS, inject: groupPickerInjected,
+    }, GroupPickerDialog)
     yield ctx.slots.register({
       name: 'shell.overlay', id: 'workspace.session-archive', locale: NS, inject: archiveConfirmInjected,
     }, SessionArchiveConfirmDialog)
