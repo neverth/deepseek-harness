@@ -52,9 +52,11 @@
   cursor: pointer;
 }
 
-.button:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-primary);
+@media (hover: hover) {
+  .button:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
 }
 
 .resize {
@@ -68,8 +70,10 @@
   cursor: col-resize;
 }
 
-.resize:hover {
-  background: var(--dsw-alias-border-l1);
+@media (hover: hover) {
+  .resize:hover {
+    background: var(--dsw-alias-border-l1);
+  }
 }
 
 .scale {
@@ -121,7 +125,9 @@
   cursor: pointer;
 }
 
-.restore:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-primary);
+@media (hover: hover) {
+  .restore:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
 }
