@@ -120,12 +120,12 @@ describe('BoardRail', () => {
     act(() => { launch.set({ groupId: 'custom:2', template: 'modellaunch' }) })
     await waitFor(() => { expect(view.container.querySelector('iframe')).not.toBeNull() })
     const panel = view.container.firstElementChild
-    expect(view.container.querySelector('iframe')?.getAttribute('src')).toBe('/agent-group-board?group=custom%3A2&_=0')
+    expect(view.container.querySelector('iframe')?.getAttribute('src')).toBe('agent-group-board?group=custom%3A2&_=0')
     fireEvent.click(view.getByRole('button', { name: t('action.actual') }))
     act(() => { launch.set({ groupId: 'custom:3', template: 'modellaunch' }) })
     view.rerender(<BoardRail {...props} sessionId={sid('second')} />)
     expect(view.container.firstElementChild).toBe(panel)
-    expect(view.container.querySelector('iframe')?.getAttribute('src')).toBe('/agent-group-board?group=custom%3A3&_=0')
+    expect(view.container.querySelector('iframe')?.getAttribute('src')).toBe('agent-group-board?group=custom%3A3&_=0')
     expect(view.container.querySelector('iframe')?.style.transform).toBe('scale(1)')
     expect(loadGroups).toHaveBeenCalledOnce()
   })
@@ -150,7 +150,7 @@ describe('BoardRail', () => {
     )
     await waitFor(() => {
       const src = view.container.querySelector('iframe')?.getAttribute('src')
-      expect(src?.startsWith('/agent-group-board?group=custom%3A2')).toBe(true)
+      expect(src?.startsWith('agent-group-board?group=custom%3A2')).toBe(true)
     })
   })
 
@@ -170,7 +170,7 @@ describe('BoardRail', () => {
       if (element === null) throw new Error('board iframe not rendered')
       return element
     })
-    expect(frame.getAttribute('src')).toBe('/agent-group-board?group=custom%3A2&_=0')
+    expect(frame.getAttribute('src')).toBe('agent-group-board?group=custom%3A2&_=0')
     expect(frame.getAttribute('title')).toBe('模型上线测试-1111')
     expect(view.getByText('模型上线测试-1111')).toBeTruthy()
   })
@@ -197,14 +197,14 @@ describe('BoardRail', () => {
     })
 
     fireEvent.click(view.getByRole('button', { name: '刷新' }))
-    expect(frame.getAttribute('src')).toBe('/agent-group-board?group=custom%3A2&_=1')
+    expect(frame.getAttribute('src')).toBe('agent-group-board?group=custom%3A2&_=1')
 
     fireEvent.click(view.getByRole('button', { name: '收起' }))
     expect(view.container.querySelector('iframe')).toBeNull()
 
     fireEvent.click(view.getByRole('button', { name: '展开看板' }))
     expect(view.container.querySelector('iframe')?.getAttribute('src'))
-      .toBe('/agent-group-board?group=custom%3A2&_=1')
+      .toBe('agent-group-board?group=custom%3A2&_=1')
   })
 
   it('reports its column only while expanded, so the right panel overlays instead of squeezing it', async () => {
@@ -269,7 +269,7 @@ describe('BoardRail', () => {
     // An explicit expand wins until the column widens and narrows again.
     fireEvent.click(view.getByRole('button', { name: '展开看板' }))
     expect(view.container.querySelector('iframe')?.getAttribute('src'))
-      .toBe('/agent-group-board?group=custom%3A2&_=0')
+      .toBe('agent-group-board?group=custom%3A2&_=0')
   })
 
   it.each([960, 999, 1600])('keeps the board visible in a %ipx conversation column', async (columnWidth) => {

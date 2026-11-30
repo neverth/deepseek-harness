@@ -21,8 +21,12 @@ import type { AgentGroupBoardInjected } from './slots.ts'
 import type { AgentGroupBoardKey } from './locales.ts'
 import css from './AgentGroupBoard.module.css'
 
-/** `/agent-group-board` is the Host route registered by `@deepseek-ai/dsh-host-agent-group-board`. */
-const BOARD_PATH = '/agent-group-board'
+/**
+ * Document-relative route registered by `@deepseek-ai/dsh-host-agent-group-board`.
+ * Omitting the leading slash lets `<base href="./">` resolve it under both
+ * root mounts and prefix-stripping proxies (for example `/api/v1/dsh/`).
+ */
+const BOARD_PATH = 'agent-group-board'
 /** Width the board HTML is authored at; the iframe scales from it. */
 const DESIGN_WIDTH = 760
 /** How often the rail re-reads the Host group document. */
