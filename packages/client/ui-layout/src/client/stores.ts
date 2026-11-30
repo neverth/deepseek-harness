@@ -74,6 +74,12 @@ type LayoutInfo = {
   rightbarFullscreen: boolean
   /** Suppress transitions for a fullscreen exit until another geometry action. */
   rightbarInstant: boolean
+  /**
+   * Rendered plugin-column width beside the transcript, including borders.
+   * Zero means absent; a positive width confines the right-panel overlay to
+   * the remaining conversation space.
+   */
+  conversationRail: number
 }
 
 /**
@@ -89,6 +95,7 @@ type LayoutActions = {
   setRightbar: (draft: LayoutState, px: number) => void
   openRightbar: (draft: LayoutState, track: boolean, fullscreen: boolean) => void
   closeRightbar: (draft: LayoutState) => void
+  setConversationRail: (draft: LayoutState, width: number) => void
 }
 
 /**
@@ -113,6 +120,7 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
         rightbarTrack: false,
         rightbarFullscreen: false,
         rightbarInstant: false,
+        conversationRail: 0,
       },
     }),
     actions: {
@@ -168,6 +176,9 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
         d.layoutInfo.rightbarShown = false
         d.layoutInfo.rightbarTrack = false
         d.layoutInfo.rightbarFullscreen = false
+      },
+      setConversationRail: (d, width: number) => {
+        d.layoutInfo.conversationRail = width
       },
     },
   })

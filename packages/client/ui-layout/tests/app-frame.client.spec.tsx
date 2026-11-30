@@ -343,6 +343,33 @@ describe('AppFrame normal width concessions', () => {
     expect(rightOwner().width).toBe(450)
   })
 
+  it('overlays the right panel while a conversation-side column keeps its width', () => {
+    const { frame, instance, rightOwner } = mountFrame()
+    act(() => { instance.actions.openRightbar(true, false) })
+    expect(tracks(frame)).toEqual([280, 864])
+
+    act(() => { instance.actions.setConversationRail(720.5) })
+    expect(tracks(frame)).toEqual([280, 0])
+    expect(rightOwner()).toEqual({ width: 864, viewportWidth: 1920, canShow: true })
+    expect(frame.querySelector('[data-side="rightbar"]')).not.toBeNull()
+
+    resize(1652)
+    expect(rightOwner().width).toBe(651.5)
+    const handle = handleFor(frame, 'rightbar')
+    expect(handle.style.left).toBe('1000.5px')
+    drag(handle, 1000.5, 1100.5)
+    expect(rightOwner().width).toBe(552)
+
+    act(() => { instance.actions.setConversationRail(820.5) })
+    expect(rightOwner().width).toBe(551.5)
+    act(() => { instance.actions.setConversationRail(1100) })
+    expect(rightOwner().canShow).toBe(false)
+    expect(frame.querySelector('[data-side="rightbar"]')).toBeNull()
+
+    act(() => { instance.actions.setConversationRail(0) })
+    expect(tracks(frame)).toEqual([280, 552])
+  })
+
   it('shrinks the right panel to 300px, drops its track, and only then squeezes center', () => {
     const { frame, instance, rightOwner } = mountFrame()
     act(() => { instance.actions.setSidebar(420); instance.actions.openRightbar(true, false) })

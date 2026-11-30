@@ -13,6 +13,7 @@ function fakePanels(): PanelActions {
     setRightbar: vi.fn(),
     openRightbar: vi.fn(),
     closeRightbar: vi.fn(),
+    setConversationRail: vi.fn(),
   }
 }
 
@@ -32,6 +33,19 @@ describe('LayoutController', () => {
     expect(panels.closeRightbar).toHaveBeenCalledTimes(1)
     // The drag width stays the frame's own business, never the caller's.
     expect(panels.setRightbar).not.toHaveBeenCalled()
+  })
+
+  it('forwards the conversation-rail report without touching right-panel geometry', () => {
+    const panels = fakePanels()
+    const service = new LayoutController(panels, () => true, createSnapshotStore({ activePanelId: null }))
+
+    service.setConversationRail(720.5)
+    service.setConversationRail(0)
+
+    expect(panels.setConversationRail).toHaveBeenNthCalledWith(1, 720.5)
+    expect(panels.setConversationRail).toHaveBeenNthCalledWith(2, 0)
+    expect(panels.openRightbar).not.toHaveBeenCalled()
+    expect(panels.closeRightbar).not.toHaveBeenCalled()
   })
 
   it('can toggle the sidebar immediately after construction', () => {

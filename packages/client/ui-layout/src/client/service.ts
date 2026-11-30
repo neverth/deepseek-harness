@@ -51,6 +51,13 @@ export interface ILayout {
   openRightbar(track: boolean, fullscreen: boolean): void
   /** Report the right panel as hidden: no track, no handle. */
   closeRightbar(): void
+  /**
+   * Report the rendered width of the plugin column beside the transcript.
+   * A positive width confines the normal right-panel overlay to the remaining
+   * conversation space without reserving a grid track.
+   * @param width - column width in CSS pixels, including borders; zero when absent.
+   */
+  setConversationRail(width: number): void
 }
 
 /** Cross-plugin panel-action face (ctx.layout). */
@@ -102,5 +109,10 @@ export class LayoutController implements ILayout {
   /** Report the right panel as hidden: no track, no handle. */
   closeRightbar(): void {
     this.panels.closeRightbar()
+  }
+
+  /** Report the rendered conversation-side column width. */
+  setConversationRail(width: number): void {
+    this.panels.setConversationRail(width)
   }
 }

@@ -200,13 +200,19 @@ export function AppFrame({
   const normal = computeColumns(
     viewport, !layoutInfo.rightbarShown && narrow ? 0 : sidebarPreference, rightbarPreference, collapsedWidth, centeredSidebar,
   )
+  // Plugin columns retain their space while the right panel covers the transcript.
+  const rightbarTrack = layoutInfo.rightbarTrack && layoutInfo.conversationRail === 0
   const cols = computeColumns(
-    viewport, drawer ? 0 : sidebarPreference, layoutInfo.rightbarTrack ? rightbarPreference : 0, collapsedWidth, centeredSidebar,
+    viewport, drawer ? 0 : sidebarPreference, rightbarTrack ? rightbarPreference : 0, collapsedWidth, centeredSidebar,
   )
   const colsRef = useRef(cols)
   colsRef.current = cols
-  const rightbarWidth = useRef(normal.rightbar)
-  rightbarWidth.current = normal.rightbar
+  const overlaySpace = Math.max(0, viewport - cols.sidebar - layoutInfo.conversationRail)
+  const panelWidth = layoutInfo.conversationRail === 0
+    ? normal.rightbar
+    : Math.min(normal.rightbar, overlaySpace >= RIGHTBAR_MIN ? overlaySpace : 0)
+  const rightbarWidth = useRef(panelWidth)
+  rightbarWidth.current = panelWidth
 
   // The drag base is the rendered width captured at drag start (grabbing a
   // concession-clamped panel must not jump back to the stored preference);
@@ -225,7 +231,7 @@ export function AppFrame({
   // chase the live window edge. The counter restarts the settle window when a
   // re-toggle interrupts a running transition.
   const [animating, setAnimating] = useState(0)
-  const trackToggle = `${sidebarCollapsed}:${layoutInfo.rightbarTrack}:${centeredSidebar}`
+  const trackToggle = `${sidebarCollapsed}:${rightbarTrack}:${centeredSidebar}`
   const previousToggle = useRef(trackToggle)
   const previousViewport = useRef(viewport)
   // Arm the transition before child layout effects measure the new column widths.
@@ -330,7 +336,7 @@ export function AppFrame({
       <>
         <CenterColumn inert={drawerOpen}>{main}</CenterColumn>
         <RightbarColumn inert={drawerOpen}>
-          {renderSlot('rightbar', { width: normal.rightbar, viewportWidth: viewport, canShow: normal.rightbar > 0 })}
+          {renderSlot('rightbar', { width: panelWidth, viewportWidth: viewport, canShow: panelWidth > 0 })}
         </RightbarColumn>
       </>
       <div className={css.bottomRow} data-shell-bottom {...inertProps(drawerOpen)}>
@@ -346,8 +352,8 @@ export function AppFrame({
       )}
       {/* The collapsed rail is fixed-width: no resize handle while closed. */}
       {!drawer && !centeredSidebar && !sidebarCollapsed && <DragHandle side="sidebar" left={cols.sidebar} onStart={onSidebarStart} onDrag={onSidebarDrag} onEnd={onDragEnd} />}
-      {layoutInfo.rightbarShown && !layoutInfo.rightbarFullscreen && normal.rightbar > 0 && (
-        <DragHandle side="rightbar" left={viewport - normal.rightbar} onStart={onRightbarStart} onDrag={onRightbarDrag} onEnd={onDragEnd} />
+      {layoutInfo.rightbarShown && !layoutInfo.rightbarFullscreen && panelWidth > 0 && (
+        <DragHandle side="rightbar" left={viewport - panelWidth} onStart={onRightbarStart} onDrag={onRightbarDrag} onEnd={onDragEnd} />
       )}
     </div>
   )

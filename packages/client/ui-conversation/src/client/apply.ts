@@ -341,6 +341,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
     name: 'main.conversation',
     children: {
       'conversation.header': { kind: 'single', scope: 'session-maybe' },
+      'conversation.left-rail': { kind: 'single', scope: 'session-maybe' },
     },
   }, ConversationRoot)
 

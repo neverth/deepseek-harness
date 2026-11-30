@@ -141,6 +141,8 @@ export type { ImageLightboxLabels } from './ImageLightbox.tsx'
 export { QuotePreview } from './QuotePreview.tsx'
 export type { QuotePreviewProps, QuotePreviewRemoval, QuoteSummary } from './QuotePreview.tsx'
 export { formatQuoteText } from './markdown/quote-text.ts'
+export { NO_WORKSPACE_LAUNCH, readWorkspaceLaunch, usesModelLaunchTemplate } from './launch.ts'
+export type { WorkspaceLaunch, WorkspaceLaunchTemplate } from './launch.ts'
 
 export type { MarkdownMenuTarget } from './markdown/MarkdownDelegate.tsx'
 
