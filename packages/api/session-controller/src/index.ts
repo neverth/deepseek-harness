@@ -82,7 +82,7 @@ declare module '@deepseek-ai/cordis' {
 }
 
 const SENDER_MAX_CHARS = 64
-const INVALID_SENDER_CHAR = /[\u0000-\u001f\u007f\s]/u
+const INVALID_SENDER_CHAR = /[\u0000-\u0008\u000e-\u001f\u007f\s]/u
 
 /**
  * Normalize and validate an optional prompt sender label. Blank strings omit
