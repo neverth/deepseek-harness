@@ -9,6 +9,31 @@ import {
   SIDEBAR_AUTO_COLLAPSE, SIDEBAR_DEFAULT, SIDEBAR_DRAWER_BREAKPOINT, SIDEBAR_MAX, SIDEBAR_MIN,
 } from './columns.ts'
 
+/** localStorage key for the dragged left-sidebar width preference (px). */
+const SIDEBAR_WIDTH_KEY = 'dsh.layout.sidebarWidth'
+
+function readSidebarWidth(): number {
+  try {
+    const raw = localStorage.getItem(SIDEBAR_WIDTH_KEY)
+    if (raw === null) return SIDEBAR_DEFAULT
+    const parsed = Number(raw)
+    return Number.isFinite(parsed) ? clampWidth(parsed, SIDEBAR_MIN, SIDEBAR_MAX) : SIDEBAR_DEFAULT
+  } catch (error) {
+    // Storage may be unavailable in restricted contexts; fall back to the default width.
+    void error
+    return SIDEBAR_DEFAULT
+  }
+}
+
+function writeSidebarWidth(width: number): void {
+  try {
+    localStorage.setItem(SIDEBAR_WIDTH_KEY, String(width))
+  } catch (error) {
+    // Ignore storage quota or access errors; the live width still updates.
+    void error
+  }
+}
+
 /**
  * Transient layout preferences. Responsive concessions never rewrite widths;
  * the right panel's expanded state belongs to its occupant.
@@ -80,7 +105,7 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
     init: (): LayoutState => ({
       panelInfo: { activePanelId: null },
       layoutInfo: {
-        sidebar: SIDEBAR_DEFAULT,
+        sidebar: readSidebarWidth(),
         viewportWidth: window.innerWidth,
         narrowExpanded: false,
         rightbar: null,
@@ -102,14 +127,16 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
       },
       setSidebar: (d, px: number) => {
         d.layoutInfo.rightbarInstant = false
-        d.layoutInfo.sidebar = clampWidth(px, SIDEBAR_MIN, SIDEBAR_MAX)
+        const next = clampWidth(px, SIDEBAR_MIN, SIDEBAR_MAX)
+        d.layoutInfo.sidebar = next
+        writeSidebarWidth(next)
       },
       // Narrow toggles flip only the override: the width preference survives
       // untouched, so re-widening restores the pre-squeeze layout.
       toggleSidebar: (d) => {
         d.layoutInfo.rightbarInstant = false
         if (d.layoutInfo.viewportWidth < SIDEBAR_AUTO_COLLAPSE) d.layoutInfo.narrowExpanded = !d.layoutInfo.narrowExpanded
-        else d.layoutInfo.sidebar = d.layoutInfo.sidebar === 0 ? SIDEBAR_DEFAULT : 0
+        else d.layoutInfo.sidebar = d.layoutInfo.sidebar === 0 ? readSidebarWidth() : 0
       },
       // Crossing the breakpoint in either direction drops the override: the
       // narrow default is auto-collapsed, the wide state is the preference.

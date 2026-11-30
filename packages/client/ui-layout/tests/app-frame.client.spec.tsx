@@ -181,6 +181,7 @@ afterEach(() => {
   try {
     cleanup()
   } finally {
+    localStorage.clear()
     delete document.documentElement.dataset.platform
     for (const restore of restoreProperties.splice(0).reverse()) restore()
     document.title = originalTitle
