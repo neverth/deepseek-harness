@@ -172,6 +172,7 @@ export class ConversationController extends Service implements IConversation {
   }> = []
   private activeFileUploads = 0
   private readonly maxConcurrentFileUploads: ObservableSnapshot<number | undefined>
+  private readonly readSender: () => string | undefined
 
   /**
    * @param ctx - owning root context (the plugin apply context; the service
@@ -185,11 +186,13 @@ export class ConversationController extends Service implements IConversation {
     blocks: ComposerBlocks
     /** Live upload concurrency limit, absent until the Host sends one; a raised limit starts queued uploads at once. */
     maxConcurrentFileUploads: ObservableSnapshot<number | undefined>
+    readSender?: () => string | undefined
   }) {
     super(ctx, 'conversation')
     this.input = config.input
     this.blocks = config.blocks
     this.maxConcurrentFileUploads = config.maxConcurrentFileUploads
+    this.readSender = config.readSender ?? (() => undefined)
     ctx.effect(() => config.maxConcurrentFileUploads.subscribe(() => { this.pumpFileUploads() }), 'conversation: upload concurrency')
     ctx.effect(() => async () => {
       const operations = [...this.fileUploadOperations.values()]
@@ -213,7 +216,10 @@ export class ConversationController extends Service implements IConversation {
    */
   async send(text: string): Promise<void> {
     const session = this.scopedSession('send')
-    const result = await session.prompt([{ type: 'text', text }], 'queue')
+    const sender = this.readSender()
+    const result = sender === undefined
+      ? await session.prompt([{ type: 'text', text }], 'queue')
+      : await session.prompt([{ type: 'text', text }], 'queue', undefined, undefined, sender)
     if (!result.ok) throw new Error(`conversation.send failed: ${result.error.code}: ${result.error.message}`)
   }
 
@@ -314,7 +320,11 @@ export class ConversationController extends Service implements IConversation {
     }
     // An Inbox row can show the acceptance before the receipt; a receipt that fails afterwards changes
     // nothing here because the Host already holds the message.
-    const result = await Promise.race([session.prompt(content, mode, signal, submission.requestId), acceptance.promise])
+    const sender = this.readSender()
+    const prompt = sender === undefined
+      ? session.prompt(content, mode, signal, submission.requestId)
+      : session.prompt(content, mode, signal, submission.requestId, sender)
+    const result = await Promise.race([prompt, acceptance.promise])
     if (result !== undefined && !result.ok) return { kind: 'error' }
     ownership.accepted = true
     // An accepted prompt whose echo already retired unobserved, as when its queue entry was removed.

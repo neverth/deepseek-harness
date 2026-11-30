@@ -143,6 +143,22 @@ export type { QuotePreviewProps, QuotePreviewRemoval, QuoteSummary } from './Quo
 export { formatQuoteText } from './markdown/quote-text.ts'
 export { NO_WORKSPACE_LAUNCH, readWorkspaceLaunch, usesModelLaunchTemplate } from './launch.ts'
 export type { WorkspaceLaunch, WorkspaceLaunchTemplate } from './launch.ts'
+export {
+  MODEL_LAUNCH_ACTOR_MAX_CHARS,
+  MODEL_LAUNCH_ACTOR_STORAGE_KEY,
+  adoptModelLaunchActorFromUrl,
+  createModelLaunchActorSource,
+  normalizeModelLaunchActor,
+  readModelLaunchActor,
+  validateModelLaunchActor,
+  writeModelLaunchActor,
+} from './actor.ts'
+export type {
+  ActorStorageReader,
+  ActorStorageWriter,
+  ActorValidationResult,
+  ModelLaunchActorSource,
+} from './actor.ts'
 
 export type { MarkdownMenuTarget } from './markdown/MarkdownDelegate.tsx'
 

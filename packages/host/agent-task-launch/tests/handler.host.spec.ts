@@ -100,9 +100,9 @@ function bench(options: BenchOptions = {}) {
     },
   } as never)
   ctx.provide('agentGroups', {
-    ensure: async (name: string) => {
-      calls.push(`ensure:${name}`)
-      return { id: 'custom:9', name, sessionIds: [] }
+    ensure: async (name: string, creator?: string) => {
+      calls.push(creator === undefined ? `ensure:${name}` : `ensure:${name}:${creator}`)
+      return { id: 'custom:9', name, sessionIds: [], ...(creator === undefined ? {} : { creator }) }
     },
     addSession: async (groupId: string, sid: string) => { calls.push(`add:${groupId}:${sid}`) },
   } as never)
@@ -151,6 +151,23 @@ describe('POST /agent-task', () => {
     expect(b.selections).toEqual([])
     expect(b.teamCalls).toEqual([])
     expect(b.prompts).toMatchObject([{ content: [{ type: 'text', text: '开始任务' }], mode: 'queue' }])
+  })
+
+  it('normalizes an optional sender and forwards it to both group creation and the initial prompt', async () => {
+    const b = bench()
+    const { response, state } = recorder()
+    await handleAgentTask(b.ctx, requestWith({ ...BODY, sender: 'liyang.112@bytedance.com' }), response)
+    expect(state.status).toBe(200)
+    expect(b.calls).toEqual(['ensure:任务-1:liyang.112', 'create', 'add:custom:9:session-new', 'prompt'])
+    expect(b.prompts).toMatchObject([{ sender: 'liyang.112' }])
+  })
+
+  it('rejects an invalid sender containing whitespace with 400', async () => {
+    const b = bench()
+    const { response, state } = recorder()
+    await handleAgentTask(b.ctx, requestWith({ ...BODY, sender: 'bad user' }), response)
+    expect(state.status).toBe(400)
+    expect(b.calls).toEqual([])
   })
 
   it('applies the requested model route, reasoning effort, and Team mode before the prompt', async () => {

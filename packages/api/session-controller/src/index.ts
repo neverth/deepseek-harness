@@ -81,6 +81,33 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
+const SENDER_MAX_CHARS = 64
+const INVALID_SENDER_CHAR = /[\u0000-\u001f\u007f\s]/u
+
+/**
+ * Normalize and validate an optional prompt sender label. Blank strings omit
+ * the label; an `@domain` email suffix is stripped so only the prefix is kept.
+ * @param raw - wire sender value, or undefined.
+ * @returns normalized non-empty sender prefix, or undefined when blank.
+ * @throws RemoteError when the normalized label exceeds bounds or carries whitespace/control chars.
+ */
+function normalizePromptSender(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined
+  const trimmed = raw.trim()
+  if (trimmed === '') return undefined
+  const at = trimmed.indexOf('@')
+  const prefix = (at === -1 ? trimmed : trimmed.slice(0, at)).trim()
+  if (prefix === '') return undefined
+  if (prefix.length > SENDER_MAX_CHARS || INVALID_SENDER_CHAR.test(prefix)) {
+    throw new RemoteError(
+      'gateway/bad-request',
+      'sender must be at most 64 non-whitespace characters without control characters',
+      {},
+    )
+  }
+  return prefix
+}
+
 /** Session Controller deployment policy. */
 export interface Config {
   /** Override platform desktop-opener detection. */
@@ -464,6 +491,7 @@ export class SessionController extends TypertRemoteService {
         { value: request.clientTimeZone },
       )
     }
+    const sender = normalizePromptSender(request.sender)
     // The caller is recorded only when it is not the owner, so owner messages keep their exact source.
     const principal = principalOf(this.ctx.invocation)
     const source: MessageSource = {
@@ -471,6 +499,7 @@ export class SessionController extends TypertRemoteService {
       rpcId: request.requestId,
       ...(clientTimeZone === undefined ? {} : { clientTimeZone }),
       ...(principal === undefined ? {} : { principal }),
+      ...(sender === undefined ? {} : { sender }),
     }
     return this.commands.prompt(request, source)
   }

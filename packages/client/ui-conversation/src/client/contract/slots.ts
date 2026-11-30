@@ -274,6 +274,12 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
       scope: 'root'
       owner: ConversationHeaderLeadingOwnerProps
     }
+    /** Global trailing controls at the far right of the resident header, available without a Session. */
+    'conversation.header.trailing': {
+      kind: 'list'
+      scope: 'root'
+      owner: Record<never, never>
+    }
     /**
      * The header's far-right corner, past the utilities' edge and into the
      * header's own padding, for one control. The corner is laid out only while
@@ -783,7 +789,7 @@ export type ConversationSessionSlotProps =
 /** Full props of the resident navigation header. */
 export type ConversationHeaderProps =
   PropsRuntime<'conversation.header'>
-  & PropsRenderSlots<'conversation.header.leading' | 'conversation.session.header'>
+  & PropsRenderSlots<'conversation.header.leading' | 'conversation.header.trailing' | 'conversation.session.header'>
 
 /** Full props of the strict Session header. */
 export type ConversationSessionHeaderSlotProps =

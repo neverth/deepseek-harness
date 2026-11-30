@@ -134,6 +134,8 @@ export interface GroupNode {
   workspaceId: WorkspaceId | undefined
   /** Backing hand-made group id; absent unless the section is one the user made. */
   customGroupId?: string
+  /** Optional creator label recorded for a hand-made group. */
+  creator?: string
   cwd: string | undefined
   /** Workspace creation time (epoch ms); absent for a hand-made group and the ungrouped bucket. */
   createdAt: number | undefined
@@ -153,6 +155,8 @@ export interface CustomGroupMembership {
   name: string
   /** Member ids in the user's order; ids the list no longer knows are ignored. */
   sessionIds: readonly SessionId[]
+  /** Optional creator label recorded when the group was created. */
+  creator?: string
 }
 
 /** One flat search row combining list metadata with an optional content match. */
@@ -730,6 +734,7 @@ export function deriveCustomGroups(
     customGroupId: string | undefined,
     label: string,
     members: readonly SessionSummary[],
+    creator?: string,
   ): void => {
     const isExpanded = expandedGroups.has(key)
     sections.push({
@@ -737,6 +742,7 @@ export function deriveCustomGroups(
         key,
         workspaceId: undefined,
         ...(customGroupId === undefined ? {} : { customGroupId }),
+        ...(creator === undefined || creator === '' ? {} : { creator }),
         cwd: undefined,
         createdAt: undefined,
         label,
@@ -759,7 +765,7 @@ export function deriveCustomGroups(
     // group without archived Sessions contributes no section — the same rule
     // the Workspace grouping applies to a Workspace.
     if (rowState.archivedFilter === 'only' && members.length === 0) continue
-    section(group.id, group.id, group.name, members)
+    section(group.id, group.id, group.name, members, group.creator)
   }
   const stray = membersOf(list.ids)
   if (stray.length > 0) {

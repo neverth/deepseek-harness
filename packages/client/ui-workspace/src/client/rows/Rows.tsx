@@ -145,6 +145,8 @@ type ProjectRowItemProps = {
   drag?: WorkspaceRowDragProps | undefined
   /** Host account home; POSIX home-rooted hover paths display as `~`. */
   home?: string | undefined
+  /** Whether hand-made group rows display their recorded creator (modellaunch template only). */
+  showCreator?: boolean | undefined
   t: RowTranslate
 } & Pick<WorkspaceBrowserProps, 'useWorkspaceAccess' | 'renderFactorySlot' | 'useContextMenuOpener' | 'useContextMenu'>
 
@@ -201,7 +203,7 @@ function WorkspaceProjectRow({ workspaceId, ...props }: ProjectRowItemProps & { 
 }
 
 function ProjectRow({
-  group, containsCurrentDescendant = false, onToggle, drag: offeredDrag, home, newShortcut, t, actions,
+  group, containsCurrentDescendant = false, onToggle, drag: offeredDrag, home, showCreator = false, newShortcut, t, actions,
   renderFactorySlot, useContextMenuOpener, useContextMenu,
 }: Omit<ProjectRowItemProps, 'onCreate' | 'actions'> & { actions: ProjectRowActions }) {
   const { getTriggerProps } = useContextMenu()
@@ -260,6 +262,17 @@ function ProjectRow({
       <span className={css.projectText}>
         <span className={css.title}>{label}</span>
       </span>
+      {showCreator && custom && row.creator !== undefined && (
+        <span className={css.rowResting}>
+          <span
+            className={css.actorTag}
+            title={t('initiator.label', { actor: row.creator })}
+            data-group-creator=""
+          >
+            {row.creator}
+          </span>
+        </span>
+      )}
       <span className={css.rowActions} onClick={(e) => { e.stopPropagation() }}>
         {workspaceMenuTarget !== undefined && (
           renderFactorySlot('contextMenu.button', {

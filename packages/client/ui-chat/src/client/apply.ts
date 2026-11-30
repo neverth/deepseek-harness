@@ -36,6 +36,12 @@ import { sessionFilePath } from './file-path.ts'
 import { ChatView } from './chat/ChatView.tsx'
 import { ChatFlow } from './chat/ChatFlow.tsx'
 import { registerChatNodeRenderers } from './chat/register-node-renderers.ts'
+import { NO_WORKSPACE_LAUNCH, type WorkspaceLaunch } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import {
+  MessageSenderOrigin,
+  readMessageSender,
+  type MessageSenderOriginInjected,
+} from './chat/MessageSenderOrigin.tsx'
 import { UserContent } from './chat/UserContent.tsx'
 import { ActivityPill, UsagePill } from './chat/StatsPills.tsx'
 import { registerConversationNodes } from './conversation-nodes/register.ts'
@@ -368,5 +374,25 @@ export function apply(ctx: Context): void {
 
   ctx.slots.inject('conversation.approval.detail', () =>
     ctx.slots.register({ name: 'conversation.approval.detail' }, ApprovalCommand))
+
+  const fallbackLaunch = {
+    getSnapshot: (): WorkspaceLaunch => NO_WORKSPACE_LAUNCH,
+    subscribe: () => () => {},
+  }
+  const senderOriginInjected = (): MessageSenderOriginInjected => ({
+    hooks: { launch: ctx.uiWorkspace.launchState ?? fallbackLaunch },
+  })
+  ctx.slots.inject('conversation.chat.user.before', () => ctx.slots.register({
+    name: 'conversation.chat.user.before',
+    priority: 200,
+    select: ({ source }) => readMessageSender(source),
+    inject: senderOriginInjected,
+  }, MessageSenderOrigin))
+  ctx.slots.inject('conversation.chat.steering.before', () => ctx.slots.register({
+    name: 'conversation.chat.steering.before',
+    priority: 200,
+    select: ({ source }) => readMessageSender(source),
+    inject: senderOriginInjected,
+  }, MessageSenderOrigin))
 
 }

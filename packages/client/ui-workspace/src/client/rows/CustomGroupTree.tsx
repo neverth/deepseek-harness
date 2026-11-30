@@ -175,6 +175,7 @@ export function useCustomGroupModels({
       return {
         id: group.id,
         name: group.name,
+        ...(group.creator === undefined || group.creator === '' ? {} : { creator: group.creator }),
         // Last-updated orders the rows inside a group too, so a group reads
         // newest-first rather than in the order its members were dragged in.
         sessionIds: orderBy === 'updated' ? orderByRecency(members, list.byId) : members,
@@ -492,6 +493,7 @@ export function CustomGroupTree({
       >
         <ProjectRowItem
           group={section}
+          showCreator={templateMode}
           useWorkspaceAccess={useWorkspaceAccess}
           t={t}
           drag={orderDragProps}

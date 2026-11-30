@@ -1,0 +1,11 @@
+.sender {
+  display: block;
+  max-width: min(calc(var(--dsh-chat-content-width, 748px) * 0.702), 82%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-inline: 2px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+}

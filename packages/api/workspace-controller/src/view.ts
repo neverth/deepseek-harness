@@ -22,6 +22,8 @@ const customGroup = z.object({
   /** Browser-local identity, prefixed so it never collides with a Workspace id. */
   id: z.string().min(1),
   name: z.string(),
+  /** Optional creator label recorded when the group is created. */
+  creator: z.string().min(1).max(64).optional(),
 }).strict()
 
 /** Sidebar view document: the browser's whole persisted viewing state. */

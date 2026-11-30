@@ -8,7 +8,7 @@ import type { AgentGroupView } from '@deepseek-ai/dsh-api-workspace-controller/c
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { BoardOpenFileRequest } from './open-file.ts'
 import type { WorkspaceLaunch } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
+import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots/client'
 
 /** Injected business face of the board rail. */
 export interface AgentGroupBoardInjected {

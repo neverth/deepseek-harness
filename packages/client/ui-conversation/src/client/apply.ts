@@ -6,6 +6,7 @@ import type { SyncedConfig } from '@deepseek-ai/dsh-client-config/types'
 import type { ConversationConfig } from '../types.ts'
 import type { ISessions, SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
 import {
+  createModelLaunchActorSource,
   IconPaperclipOutlineRegular,
   NO_WORKSPACE_LAUNCH,
   type WorkspaceLaunch,
@@ -49,6 +50,7 @@ import { ConversationRoot } from './skeleton/ConversationRoot.tsx'
 import { ConversationContent } from './skeleton/ConversationContent.tsx'
 import { ConversationPanel } from './skeleton/ConversationPanel.tsx'
 import { ConversationHeader } from './skeleton/ConversationHeader.tsx'
+import { ActorIdentityControl, type ActorIdentityInjected } from './skeleton/ActorIdentityControl.tsx'
 import { ConversationSession, ConversationSessionHeader } from './skeleton/ConversationSession.tsx'
 import { InputBar } from './skeleton/InputBar.tsx'
 import { todoDockEntry } from './skeleton/TodoPanel.tsx'
@@ -462,13 +464,31 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
     },
   }, ConversationSession)
 
+  const actorSource = createModelLaunchActorSource()
+  ctx.effect(() => () => { actorSource.dispose() }, 'conversation.actorSource')
+
   const registerHeader = () => slots.register({
     name: 'conversation.header',
     children: {
       'conversation.header.leading': { kind: 'single', scope: 'root' },
+      'conversation.header.trailing': { kind: 'list', scope: 'root' },
       'conversation.session.header': { kind: 'single', scope: 'session' },
     },
   }, ConversationHeader)
+
+  const registerHeaderActor = () => slots.register({
+    name: 'conversation.header.trailing',
+    id: 'modellaunch-actor',
+    order: 100,
+    locale: NS,
+    inject: (): ActorIdentityInjected => ({
+      hooks: {
+        launch: workspaceNavigation.launchState ?? FALLBACK_LAUNCH,
+        actor: actorSource,
+      },
+      setActor: (value) => { actorSource.set(value) },
+    }),
+  }, ActorIdentityControl)
 
   const registerSessionHeader = () => slots.register({
     name: 'conversation.session.header',
@@ -611,6 +631,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
     yield registerConversationContent()
     yield registerConversationSession()
     yield registerHeader()
+    yield registerHeaderActor()
     yield registerSessionHeader()
     yield registerComposerBar()
   })
@@ -619,6 +640,9 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
     input: inputHub,
     blocks: composerBlocks,
     maxConcurrentFileUploads: fileUploadLimit,
+    readSender: () => workspaceNavigation.launchState?.getSnapshot().template === 'modellaunch'
+      ? actorSource.getSnapshot()
+      : undefined,
   })
   ctx.plugin(todoDockEntry)
   ctx.plugin(queueDockEntry)

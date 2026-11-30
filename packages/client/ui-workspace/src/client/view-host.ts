@@ -32,6 +32,7 @@ export function agentGroupDocument(view: WorkspaceViewInstance): AgentGroupView[
     id: group.id,
     name: group.name,
     sessionIds: (state.customMembers[group.id] ?? []).map(sessionId => SessionId(sessionId)),
+    ...(group.creator === undefined || group.creator === '' ? {} : { creator: group.creator }),
   }))
 }
 

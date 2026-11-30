@@ -32,7 +32,25 @@ const launchRequest = z.object({
   workspaceId: z.string().min(1),
   model: modelRequest.optional(),
   team: z.boolean().optional(),
+  sender: z.string().optional(),
 }).strict()
+
+const SENDER_MAX_CHARS = 64
+const INVALID_SENDER_CHAR = /[\u0000-\u001f\u007f\s]/u
+
+/** Normalize an optional task launcher sender, stripping any `@domain` suffix. */
+function normalizeTaskSender(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined
+  const trimmed = raw.trim()
+  if (trimmed === '') return undefined
+  const at = trimmed.indexOf('@')
+  const prefix = (at === -1 ? trimmed : trimmed.slice(0, at)).trim()
+  if (prefix === '') return undefined
+  if (prefix.length > SENDER_MAX_CHARS || INVALID_SENDER_CHAR.test(prefix)) {
+    throw new LaunchHttpError(400, 'sender must be at most 64 non-whitespace characters without control characters')
+  }
+  return prefix
+}
 
 /** One wire-validated launch request. */
 type LaunchRequest = z.infer<typeof launchRequest>
@@ -174,6 +192,7 @@ export async function handleAgentTask(
     const name = body.name.trim()
     if (name === '') throw new LaunchHttpError(400, 'name must not be blank')
     if (body.prompt.trim() === '') throw new LaunchHttpError(400, 'prompt must not be blank')
+    const sender = normalizeTaskSender(body.sender)
 
     const workspaceId = brandString<WorkspaceId>(body.workspaceId)
     if (ctx.workspaceRegistry.get(workspaceId) === undefined) {
@@ -197,7 +216,9 @@ export async function handleAgentTask(
       }
     }
 
-    const group = await ctx.agentGroups.ensure(name)
+    const group = sender === undefined
+      ? await ctx.agentGroups.ensure(name)
+      : await ctx.agentGroups.ensure(name, sender)
     groupId = group.id
     const created = await ctx.sessionController.create({ workspaceId })
     sessionId = created.sessionId
@@ -215,6 +236,7 @@ export async function handleAgentTask(
       sessionId: created.sessionId,
       mode: 'queue',
       content: [{ type: 'text', text: body.prompt }],
+      ...(sender === undefined ? {} : { sender }),
     }, new AbortController().signal)
     sendJson(response, 200, {
       groupId: group.id,

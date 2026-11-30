@@ -57,6 +57,8 @@ import { NO_WORKSPACE_LAUNCH, readWorkspaceLaunch } from './launch.ts'
 import { UiWorkspaceService } from './navigation.ts'
 import { createWorkspaceViewStore } from './stores.ts'
 import { mirrorViewSnapshots } from './view-host.ts'
+import { readModelLaunchActor } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { SessionInitiatorHover, SessionInitiatorTrailing, type SessionInitiatorInjected } from './SessionInitiatorBadge.tsx'
 import { WorkspaceBrowser } from './rows/WorkspaceBrowser.tsx'
 import { ArchiveSessionRowButton, SessionArchiveConfirmDialog } from './session-actions/ArchiveSession.tsx'
 import { derive } from './session-actions/derived.ts'
@@ -399,7 +401,12 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     },
     unarchiveSession: async (sessionId) => { await uiWorkspace.unarchiveSession(sessionId) },
     createWorkspace: input => workspaces.create(input),
-    createCustomGroup: (name) => { viewInstance.actions.createCustomGroup(name) },
+    createCustomGroup: (name) => {
+      viewInstance.actions.createCustomGroup(
+        name,
+        uiWorkspace.launch.template === 'modellaunch' ? readModelLaunchActor() : undefined,
+      )
+    },
     renameCustomGroup: (groupId, name) => { viewInstance.actions.renameCustomGroup(groupId, name) },
     deleteCustomGroup: (groupId) => { viewInstance.actions.deleteCustomGroup(groupId) },
     requestSearch: shortcutControls.search,
@@ -476,6 +483,23 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   ctx.slots.inject('sidebar.workspaces.session.menu.item', () =>
     ctx.slots.register({ name: 'sidebar.workspaces.session.menu.item', id: 'move-to-group', order: 250, locale: NS, inject: moveToGroupInjected }, MoveToGroupMenuItem),
   )
+  const initiatorInjected = (): SessionInitiatorInjected => ({
+    hooks: { launch: uiWorkspace.launchState },
+  })
+  ctx.slots.inject('sidebar.session.row.trailing', () => ctx.slots.register({
+    name: 'sidebar.session.row.trailing',
+    id: 'session-initiator',
+    order: 50,
+    locale: NS,
+    inject: initiatorInjected,
+  }, SessionInitiatorTrailing))
+  ctx.slots.inject('sidebar.session.row.hover', () => ctx.slots.register({
+    name: 'sidebar.session.row.hover',
+    id: 'session-initiator',
+    order: 50,
+    locale: NS,
+    inject: initiatorInjected,
+  }, SessionInitiatorHover))
   ctx.slots.inject('sidebar.workspaces.session.row.action', function* () {
     yield ctx.slots.register({ name: 'sidebar.workspaces.session.row.action', id: 'archive', order: 100, locale: NS, inject: archiveInjected }, ArchiveSessionRowButton)
     yield ctx.slots.register({ name: 'sidebar.workspaces.session.row.action', id: 'pin', order: 200, locale: NS, inject: pinInjected }, PinSessionRowButton)

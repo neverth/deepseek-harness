@@ -13,7 +13,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
 import type { AgentGroupView } from '@deepseek-ai/dsh-api-workspace-controller/client'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { boardGroupFor, rootSessionId, sameGroupDocument, type BoardGroup } from './board.ts'
 import { readBoardOpenFile } from './open-file.ts'
@@ -38,7 +38,7 @@ const CHAT_MIN_WIDTH = 240
 /** Locale namespace owned by this plugin. */
 export const AGENT_GROUP_BOARD_NS = 'agentGroupBoard'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Board column copy. */
     agentGroupBoard: AgentGroupBoardKey

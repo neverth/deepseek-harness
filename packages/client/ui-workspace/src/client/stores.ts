@@ -23,6 +23,8 @@ export interface CustomGroup {
   /** Browser-local identity, also the expansion key; prefixed so it never collides with a Workspace id. */
   id: string
   name: string
+  /** Optional creator label recorded when the group is created on a modellaunch page. */
+  creator?: string
 }
 
 /** Workspace browser viewing state persisted across surface remounts and reloads. */
@@ -65,6 +67,7 @@ export interface AdoptedGroup {
   readonly id: string
   readonly name: string
   readonly sessionIds: readonly string[]
+  readonly creator?: string | undefined
 }
 
 type SessionOrderSource = {
@@ -118,7 +121,7 @@ type WorkspaceViewActions = {
     source: SessionOrderSource,
   ) => void
   setArchivedFilter: (draft: WorkspaceViewState, filter: ArchivedFilter) => void
-  createCustomGroup: (draft: WorkspaceViewState, name: string) => void
+  createCustomGroup: (draft: WorkspaceViewState, name: string, creator?: string) => void
   /**
    * Add hand-made groups the Host document names and this browser does not
    * hold yet; local groups keep their names and member order.
@@ -231,10 +234,14 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
         }
       },
       setArchivedFilter: (d, filter: ArchivedFilter) => { d.archivedFilter = filter },
-      createCustomGroup: (d, name) => {
+      createCustomGroup: (d, name, creator) => {
         const id = nextCustomGroupId(d.customGroupSeq)
         d.customGroupSeq += 1
-        d.customGroups.push({ id, name })
+        d.customGroups.push({
+          id,
+          name,
+          ...(creator === undefined || creator === '' ? {} : { creator }),
+        })
         d.customMembers[id] = []
         // A fresh group opens: landing on a folded empty header would read as
         // a creation that did nothing.
@@ -245,8 +252,18 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
         for (const group of groups) {
           const match = /^custom:(\d+)$/u.exec(group.id)
           if (match !== null) seq = Math.max(seq, Number(match[1]))
-          if (d.customGroups.some(existing => existing.id === group.id)) continue
-          d.customGroups.push({ id: group.id, name: group.name })
+          const existing = d.customGroups.find(candidate => candidate.id === group.id)
+          if (existing !== undefined) {
+            if (existing.creator === undefined && group.creator !== undefined && group.creator !== '') {
+              existing.creator = group.creator
+            }
+            continue
+          }
+          d.customGroups.push({
+            id: group.id,
+            name: group.name,
+            ...(group.creator === undefined || group.creator === '' ? {} : { creator: group.creator }),
+          })
           d.customMembers[group.id] = [...group.sessionIds]
           d.groupExpansion[group.id] = true
         }

@@ -124,6 +124,11 @@ export interface AgentGroupView {
    * the `set_group_board` tool. Absent while the group has no board.
    */
   readonly boardUrl?: string | undefined
+  /**
+   * Optional creator label recorded when the group is created. Once stored on
+   * the Host, later browser pushes keep the original value.
+   */
+  readonly creator?: string | undefined
 }
 
 /** Complete hand-made group document accepted from and echoed to a browser. */

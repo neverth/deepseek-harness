@@ -37,6 +37,34 @@ const agentGroupBoardUrl = z.string().min(1).refine(
   { message: 'a board URL must be an absolute http(s) URL' },
 )
 
+/** Maximum length of a group creator label stored at the durable boundary. */
+const AGENT_GROUP_CREATOR_MAX_CHARS = 64
+
+/** Rejects ASCII control characters and whitespace inside a group creator label. */
+const INVALID_CREATOR_CHAR = /[\u0000-\u001f\u007f\s]/u
+
+/**
+ * Normalize one user-supplied creator string (trimming whitespace and stripping
+ * an optional `@domain` email suffix). Returns `undefined` for blank input.
+ * @param value - raw creator string.
+ * @returns normalized non-empty creator label, or `undefined` when blank.
+ */
+export function normalizeGroupCreator(value: string): string | undefined {
+  const trimmed = value.trim()
+  if (trimmed === '') return undefined
+  const at = trimmed.indexOf('@')
+  const prefix = (at === -1 ? trimmed : trimmed.slice(0, at)).trim()
+  return prefix === '' ? undefined : prefix
+}
+
+/** Creator label recorded when a hand-made group is first created. */
+const agentGroupCreator = z.string()
+  .min(1)
+  .max(AGENT_GROUP_CREATOR_MAX_CHARS)
+  .refine(value => !INVALID_CREATOR_CHAR.test(value), {
+    message: 'a group creator must not contain whitespace or control characters',
+  })
+
 /** One hand-made group: its browser-local identity, name, and ordered members. */
 export const agentGroupRecord = z.object({
   /** Browser-local identity, prefixed by the browser store so it never collides with a Workspace id. */
@@ -56,6 +84,11 @@ export const agentGroupRecord = z.object({
    * the `set_group_board` tool; absent while the group has no board.
    */
   boardUrl: agentGroupBoardUrl.optional(),
+  /**
+   * Optional creator label (for example an email prefix) recorded when the
+   * group is created. Once stored, later browser pushes keep the original value.
+   */
+  creator: agentGroupCreator.optional(),
 }).strict()
 
 /** One durable hand-made group, inferred from {@link agentGroupRecord}. */

@@ -1,0 +1,202 @@
+/**
+ * Top-right identity button and mandatory setup modal for `template=modellaunch`
+ * pages. Entering `template=modellaunch` without a saved email prefix opens a
+ * non-dismissible modal requiring one; once set, the header button opens an
+ * anchored popover to switch identities. Renders nothing outside `modellaunch`.
+ */
+import clsx from 'clsx'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  Button, IconUserOutlineRegular, Input, MenuSurface, Modal, useDismissOnOutsidePointer,
+  validateModelLaunchActor,
+  type WorkspaceLaunch,
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { HostObservable, InjectFace, PropsHooks, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
+import css from './ActorIdentityControl.module.css'
+
+/** Injected data and mutation callback for {@link ActorIdentityControl}. */
+export interface ActorIdentityInjected {
+  readonly hooks: {
+    /** Current page URL launch template and selected group. */
+    readonly launch: HostObservable<WorkspaceLaunch>
+    /** Current normalized email prefix stored for this browser, or `undefined`. */
+    readonly actor: HostObservable<string | undefined>
+  }
+  /** Persist or clear the operator's email prefix. */
+  readonly setActor: (value: string | undefined) => void
+}
+
+/** Full props for {@link ActorIdentityControl}. */
+export type ActorIdentityControlProps =
+  PropsRuntime<'conversation.header.trailing'>
+  & PropsLocale<'conversation'>
+  & InjectFace<ActorIdentityInjected>
+  & PropsHooks<ActorIdentityInjected['hooks']>
+
+type ActorErrorReason = 'required' | 'invalid' | 'tooLong'
+
+const NOOP = (): void => {}
+
+/**
+ * Compact header button + anchored edit popover + mandatory first-visit modal
+ * for setting the operator identity on `template=modellaunch` pages.
+ * @param props - derived slot props supplying the launch template, actor, and locale.
+ * @returns the control (and mandatory modal while unset) on `template=modellaunch`, otherwise null.
+ */
+export function ActorIdentityControl({ useLaunch, useActor, setActor, t }: ActorIdentityControlProps) {
+  const launch = useLaunch(s => s)
+  const actor = useActor(s => s)
+  const [open, setOpen] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [error, setError] = useState<ActorErrorReason | null>(null)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const popoverInputRef = useRef<HTMLInputElement>(null)
+
+  const isModelLaunch = launch.template === 'modellaunch'
+  const requireSetup = isModelLaunch && actor === undefined
+
+  const close = useCallback(() => {
+    setOpen(false)
+    setError(null)
+  }, [])
+
+  useDismissOnOutsidePointer(rootRef, open && !requireSetup, (next) => { if (!next) close() })
+
+  useEffect(() => {
+    if (!open || requireSetup) return
+    popoverInputRef.current?.focus()
+    popoverInputRef.current?.select()
+  }, [open, requireSetup])
+
+  useEffect(() => {
+    if (!requireSetup) return
+    setOpen(false)
+    setDraft('')
+    setError(null)
+  }, [requireSetup])
+
+  if (!isModelLaunch) return null
+
+  const toggle = () => {
+    if (requireSetup) return
+    if (open) {
+      close()
+      return
+    }
+    setDraft(actor ?? '')
+    setError(null)
+    setOpen(true)
+  }
+
+  const submit = () => {
+    const checked = validateModelLaunchActor(draft)
+    if (!checked.ok) {
+      setError(checked.reason)
+      return
+    }
+    if (checked.value === undefined) {
+      setError('required')
+      return
+    }
+    setActor(checked.value)
+    close()
+  }
+
+  const errorMessage = (reason: ActorErrorReason): string => {
+    if (reason === 'required') return t('actor.error.required')
+    return reason === 'tooLong' ? t('actor.error.tooLong') : t('actor.error.invalid')
+  }
+
+  return (
+    <div className={css.root} ref={rootRef} data-modellaunch-actor-control="">
+      <button
+        type="button"
+        className={clsx(css.trigger, actor !== undefined && css.triggerSet)}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        aria-label={actor === undefined ? t('actor.trigger.unset') : t('actor.trigger.set', { actor })}
+        title={actor === undefined ? t('actor.trigger.unset') : t('actor.trigger.set', { actor })}
+        onClick={toggle}
+      >
+        <IconUserOutlineRegular size={14} className={css.icon} />
+        <span className={css.label}>{actor ?? t('actor.trigger.unset')}</span>
+      </button>
+      {open && !requireSetup && (
+        <div
+          className={css.popover}
+          role="dialog"
+          aria-label={t('actor.dialog.title')}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.stopPropagation()
+              close()
+            }
+          }}
+        >
+          <MenuSurface className={css.surface}>
+            <div className={css.title}>{t('actor.dialog.title')}</div>
+            <p className={css.hint}>{t('actor.dialog.hint')}</p>
+            <Input
+              ref={popoverInputRef}
+              value={draft}
+              onChange={(event) => {
+                setDraft(event.target.value)
+                if (error !== null) setError(null)
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                  event.preventDefault()
+                  submit()
+                }
+              }}
+              placeholder={t('actor.input.placeholder')}
+              aria-label={t('actor.input.label')}
+              autoComplete="username"
+            />
+            {error !== null && (
+              <p className={css.error} role="alert">{errorMessage(error)}</p>
+            )}
+            <div className={css.actions}>
+              <Button variant="ghost" onClick={close}>{t('actor.action.cancel')}</Button>
+              <Button variant="primary" onClick={submit}>{t('actor.action.save')}</Button>
+            </div>
+          </MenuSurface>
+        </div>
+      )}
+      <Modal
+        open={requireSetup}
+        headless
+        onClose={NOOP}
+        title={t('actor.dialog.title')}
+      >
+        <div className={css.modalBody} data-modellaunch-actor-modal="">
+          <h2 className={css.modalTitle}>{t('actor.dialog.title')}</h2>
+          <p className={css.hint}>{t('actor.dialog.hint')}</p>
+          <Input
+            data-modal-autofocus=""
+            value={draft}
+            onChange={(event) => {
+              setDraft(event.target.value)
+              if (error !== null) setError(null)
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                submit()
+              }
+            }}
+            placeholder={t('actor.input.placeholder')}
+            aria-label={t('actor.input.label')}
+            autoComplete="username"
+          />
+          {error !== null && (
+            <p className={css.error} role="alert">{errorMessage(error)}</p>
+          )}
+        </div>
+        <div className={css.modalFooter}>
+          <Button variant="primary" onClick={submit}>{t('actor.action.save')}</Button>
+        </div>
+      </Modal>
+    </div>
+  )
+}

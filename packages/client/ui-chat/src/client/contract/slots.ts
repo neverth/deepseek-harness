@@ -487,6 +487,16 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
       owner: UserBeforeOwnerProps
     }
     /**
+     * Message-source decoration owned and rendered by the steering Node entry.
+     * Selectors elect one component from the durable source and row kind.
+     * No match renders no visible content.
+     */
+    'conversation.chat.steering.before': {
+      kind: 'chain'
+      scope: 'session'
+      owner: UserBeforeOwnerProps
+    }
+    /**
      * Renderer for one consecutive group of durable message images. The owner
      * supplies image references, an authorized loader, and alignment. A
      * registration replaces the shipped gallery; without one, images are omitted.

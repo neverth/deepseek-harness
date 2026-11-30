@@ -190,24 +190,12 @@ function TurnMaxTokensItem({ t }: {
   )
 }
 
-/**
- * A row the message-source seat decorates. A durable Chat node satisfies it;
- * pending and local-echo rows pass a source-less stand-in.
- */
-interface DecoratedRow {
-  readonly kind: 'user' | 'steering'
-  readonly data: { readonly source: unknown }
-}
-
-/** Pending and local-echo rows carry no durable source for the seat to elect. */
-const UNDECORATED_ROW: DecoratedRow = { kind: 'user', data: { source: null } }
-
-/** Occupant used by rows that do not own the message-source seat. */
-const NO_MESSAGE_SOURCE: PropsRenderSlots<'conversation.chat.user.before'>['renderSlotChain'] = () => null
+/** Occupant used by rows that do not own a message-source seat. */
+const NO_MESSAGE_ORIGIN = (): ReactNode => null
 
 /** Right-aligned bubble shared by user and steering rows. */
 function UserStyleBubble({
-  node, renderSlotChain, content, loadImage, renderFactorySlot, actions,
+  renderOrigin, content, loadImage, renderFactorySlot, actions,
   pending = false, echo = false, batchStart = false,
   referenceLabels, skillNames, previewAttachments, facts: inputFacts = EMPTY_TEXT_FACTS, interactive = false,
 }: {
@@ -215,10 +203,8 @@ function UserStyleBubble({
   renderFactorySlot: PropsRenderFactories['renderFactorySlot']
   /** Optional IconActions (or similar) below the bubble; receives the joined text. */
   actions?: (text: string) => ReactNode
-  /** Row whose durable source the message-source seat elects above this bubble. */
-  node: DecoratedRow
-  /** Seat renderer; rows that do not own the seat pass {@link NO_MESSAGE_SOURCE}. */
-  renderSlotChain: PropsRenderSlots<'conversation.chat.user.before'>['renderSlotChain']
+  /** Seat renderer producing optional origin decoration above the bubble. */
+  renderOrigin: () => ReactNode
   /** Whether this is the Host-authoritative pre-admission steering projection. */
   pending?: boolean
   /** Whether this is a local submission echo (invisible marker; the echo renders exactly like its durable replacement). */
@@ -253,7 +239,7 @@ function UserStyleBubble({
       data-submission-echo={echo || undefined}
       data-chat-steering-batch={batchStart ? 'start' : undefined}
     >
-      {renderSlotChain('conversation.chat.user.before', { source: node.data.source, kind: node.kind }, { fallback: null })}
+      {renderOrigin()}
       {renderFactorySlot('conversation.chat.user.content', {
         content: prepared,
         loadImage,
@@ -278,8 +264,7 @@ export function PendingSteeringBubble({ content, loadImage, renderFactorySlot, t
 } & Pick<ChatNodeOwnerProps, 'loadImage'>): ReactNode {
   return (
     <UserStyleBubble
-      node={UNDECORATED_ROW}
-      renderSlotChain={NO_MESSAGE_SOURCE}
+      renderOrigin={NO_MESSAGE_ORIGIN}
       content={content}
       renderFactorySlot={renderFactorySlot}
       loadImage={loadImage}
@@ -331,8 +316,7 @@ export function PendingSubmissionBubble({ submission, loadImage, renderFactorySl
   )
   return (
     <UserStyleBubble
-      node={UNDECORATED_ROW}
-      renderSlotChain={NO_MESSAGE_SOURCE}
+      renderOrigin={NO_MESSAGE_ORIGIN}
       content={content}
       previewAttachments={previewAttachments}
       renderFactorySlot={renderFactorySlot}
@@ -368,13 +352,42 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
   const data = node.data
   return (
     <UserStyleBubble
-      node={node}
-      renderSlotChain={renderSlotChain}
+      renderOrigin={() => renderSlotChain('conversation.chat.user.before', { source: data.source, kind: node.kind }, { fallback: null })}
       content={data.content}
       interactive
       renderFactorySlot={renderFactorySlot}
       loadImage={loadImage}
       batchStart={node.kind === 'steering' && node.data.batchStart === true}
+      {...data.referenceLabels === undefined ? {} : { referenceLabels: data.referenceLabels }}
+      {...data.skillNames === undefined ? {} : { skillNames: data.skillNames }}
+      actions={text => (
+        <MessageIconActions
+          text={text}
+          time={data.time}
+          clock="start"
+          className={css.actions}
+          t={t}
+        />
+      )}
+    />
+  )
+})
+
+/** Official admitted-steering keyed Chat renderer with its own source-decoration chain. */
+export const SteeringMessageNodeView = memo(function SteeringMessageNodeView({
+  node, renderFactorySlot, loadImage, renderSlotChain, t,
+}: ChatNodeViewProps<'steering'> & {
+  renderSlotChain: PropsRenderSlots<'conversation.chat.steering.before'>['renderSlotChain']
+}) {
+  const data = node.data
+  return (
+    <UserStyleBubble
+      renderOrigin={() => renderSlotChain('conversation.chat.steering.before', { source: data.source, kind: node.kind }, { fallback: null })}
+      content={data.content}
+      interactive
+      renderFactorySlot={renderFactorySlot}
+      loadImage={loadImage}
+      batchStart={data.batchStart === true}
       {...data.referenceLabels === undefined ? {} : { referenceLabels: data.referenceLabels }}
       {...data.skillNames === undefined ? {} : { skillNames: data.skillNames }}
       actions={text => (

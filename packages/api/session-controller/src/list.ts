@@ -5,7 +5,7 @@ import { scheduler } from 'node:timers/promises'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type { ImageAttachmentLimits } from '@deepseek-ai/dsh-attachment'
-import type { Session, SessionHeader, SessionId, SessionOrigin } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionHeader, SessionId, SessionOrigin } from '@deepseek-ai/dsh-session'
 import type { ProjectionSnapshot } from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-session-projection-cache'
 import { SessionQueryError, type SessionRecord, type SessionSearchCursor } from '@deepseek-ai/dsh-session-query'
@@ -32,6 +32,23 @@ const imageLimitsSchema = z.object({
   maxImageDimension: z.number().int().positive(),
   mediaTypes: z.array(z.string()),
 }) as unknown as z.ZodType<ImageAttachmentLimits>
+
+/**
+ * Advance the Session-initiator projection by one committed event, latching the
+ * sender recorded on the first human-authored `user/message` that carries one.
+ * @param state - initiator recorded before this event, or null.
+ * @param event - next committed Session event.
+ * @returns the latched initiator, or null while none has been observed.
+ */
+export function applySessionInitiator(
+  state: string | null,
+  event: SessionEvent,
+): string | null {
+  if (state !== null) return state
+  if (event.type !== 'user/message' || event.data.source.kind !== 'user') return null
+  const source = event.data.source as { readonly sender?: unknown }
+  return typeof source.sender === 'string' && source.sender !== '' ? source.sender : null
+}
 
 /**
  * Return the longest prefix containing at most `maximum` Unicode code points.
@@ -63,6 +80,14 @@ export class ApiSessionList {
    * @returns when all required registrations are ready.
    */
   async initialize(): Promise<void> {
+    await this.ctx.sessionProjections.register<'sessionInitiator', string | null>({
+      key: 'sessionInitiator',
+      stateSchema: z.string().nullable(),
+      init: () => null,
+      apply: applySessionInitiator,
+      wire: { viewSchema: z.string().nullable(), view: state => state },
+      stateVersion: 1,
+    })
     await this.ctx.sessionProjections.register<'imageLimits', null>({
       key: 'imageLimits',
       stateSchema: z.null(),

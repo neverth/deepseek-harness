@@ -2,6 +2,7 @@
 
 import { Service, type Context } from '@deepseek-ai/cordis'
 import type { AccessEffect, RemoteEndpoint } from '@deepseek-ai/dsh-api-remote-access/client'
+import { readModelLaunchActor } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ClientRemote, DirectoryListing, RemoteFailure } from '@deepseek-ai/dsh-api-remotes/client'
 import type {
   ISessions,
@@ -499,7 +500,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       const stamp = launchGroupStamp(this.now())
       const name = this.ctx.locale.bind('workspace')('group.launchName', { stamp })
       const groupId = nextCustomGroupId(this.view.getSnapshot().customGroupSeq)
-      this.view.actions.createCustomGroup(name)
+      this.view.actions.createCustomGroup(name, readModelLaunchActor())
       this.view.actions.moveCustomMember(sessionId, groupId)
       this.launchedTask = { sessionId, groupId }
     }

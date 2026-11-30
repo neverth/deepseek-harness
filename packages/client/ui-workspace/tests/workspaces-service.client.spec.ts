@@ -237,6 +237,18 @@ class FakeWorkspaces implements IWorkspaces {
       pinnedSessionIds: state.pinnedSessionIds.filter(id => id !== sessionId),
     }))
   }
+
+  hostGroups: readonly import('@deepseek-ai/dsh-api-workspace-controller/client').AgentGroupView[] = []
+  savedGroups: readonly (readonly import('@deepseek-ai/dsh-api-workspace-controller/client').AgentGroupView[])[] = []
+
+  async listGroups(): Promise<readonly import('@deepseek-ai/dsh-api-workspace-controller/client').AgentGroupView[]> {
+    return this.hostGroups
+  }
+
+  async saveGroups(groups: readonly import('@deepseek-ai/dsh-api-workspace-controller/client').AgentGroupView[]): Promise<void> {
+    this.hostGroups = groups
+    this.savedGroups = [...this.savedGroups, groups]
+  }
 }
 
 const listing: DirectoryListing = {
@@ -293,7 +305,7 @@ function bench(options: BenchOptions = {}) {
   const layout = new LayoutController({
     selectPanel: vi.fn(), retainMainPanels: vi.fn(),
     setSidebar: vi.fn(), toggleSidebar: vi.fn(), setViewportWidth: vi.fn(),
-    setRightbar: vi.fn(), openRightbar: vi.fn(), closeRightbar: vi.fn(),
+    setRightbar: vi.fn(), openRightbar: vi.fn(), closeRightbar: vi.fn(), setConversationRail: vi.fn(),
   }, () => true, createSnapshotStore({ activePanelId: null }))
   const selectPanel = vi.spyOn(layout, 'selectPanel')
   ctx.provide('layout', layout)

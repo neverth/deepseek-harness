@@ -9,10 +9,10 @@
 import { Context, Service } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { DomainGlobal } from '@deepseek-ai/dsh-storage-domain'
-import { agentGroupRecord, agentGroupsDomainSpec, agentGroupsDomainState } from './spec.ts'
+import { agentGroupRecord, agentGroupsDomainSpec, agentGroupsDomainState, normalizeGroupCreator } from './spec.ts'
 import type { AgentGroupRecord, AgentGroupsDomainState } from './spec.ts'
 
-export { agentGroupRecord, agentGroupsDomainSpec, agentGroupsDomainState } from './spec.ts'
+export { agentGroupRecord, agentGroupsDomainSpec, agentGroupsDomainState, normalizeGroupCreator } from './spec.ts'
 export type { AgentGroupRecord, AgentGroupsDomainState } from './spec.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -30,6 +30,8 @@ export interface AgentGroupInput {
   readonly name: string
   /** Member Session ids in the user's arranged order. */
   readonly sessionIds: readonly SessionId[]
+  /** Optional creator label supplied when the browser creates the group. */
+  readonly creator?: string | undefined
 }
 
 /** Whether two complete group documents are the same document. */
@@ -42,6 +44,7 @@ function sameGroups(left: readonly AgentGroupRecord[], right: readonly AgentGrou
       && group.name === other.name
       && group.dirName === other.dirName
       && group.boardUrl === other.boardUrl
+      && group.creator === other.creator
       && group.sessionIds.length === other.sessionIds.length
       && group.sessionIds.every((sessionId, position) => sessionId === other.sessionIds[position])
   })
@@ -138,15 +141,22 @@ export class AgentGroupRegistry extends Service {
    * The id is the lowest unused `custom:<n>` after the highest id in use, so a
    * link built from it opens in the browser's hand-made group surface.
    * @param name - user-visible group name; the caller validates it.
+   * @param creator - optional creator label recorded when creating a new group.
    * @returns the existing or created group.
    */
-  ensure(name: string): Promise<AgentGroupRecord> {
+  ensure(name: string, creator?: string): Promise<AgentGroupRecord> {
     return this.serialize(async () => {
       const global = this.requireGlobal()
       const groups = global.get().groups
       const existing = groups.find(group => group.name === name)
       if (existing !== undefined) return existing
-      const created = agentGroupRecord.parse({ id: nextCustomGroupId(groups), name, sessionIds: [] })
+      const normalizedCreator = creator === undefined ? undefined : normalizeGroupCreator(creator)
+      const created = agentGroupRecord.parse({
+        id: nextCustomGroupId(groups),
+        name,
+        sessionIds: [],
+        ...normalizedCreator === undefined ? {} : { creator: normalizedCreator },
+      })
       const parsed = agentGroupsDomainState.parse({ groups: [...groups, created] }).groups
       assertUniqueGroups(parsed)
       await global.set({ groups: parsed })
@@ -188,20 +198,31 @@ export class AgentGroupRegistry extends Service {
    */
   replace(groups: readonly AgentGroupInput[]): Promise<readonly AgentGroupRecord[]> {
     return this.serialize(async () => {
-      const parsed = agentGroupsDomainState.parse({ groups }).groups
+      const normalized = groups.map((group) => {
+        const creator = group.creator === undefined ? undefined : normalizeGroupCreator(group.creator)
+        return {
+          id: group.id,
+          name: group.name,
+          sessionIds: group.sessionIds,
+          ...creator === undefined ? {} : { creator },
+        }
+      })
+      const parsed = agentGroupsDomainState.parse({ groups: normalized }).groups
       assertUniqueGroups(parsed)
       const global = this.requireGlobal()
       // Browsers push only the editable fields, so a Host-assigned directory
-      // name and a tool-written board URL survive every later push of the same
-      // group.
+      // name, a tool-written board URL, and the first recorded creator survive
+      // every later push of the same group.
       const stored = new Map(global.get().groups.map(group => [group.id, group]))
       const merged = parsed.map((group) => {
         const existing = stored.get(group.id)
         if (existing === undefined) return group
+        const creator = existing.creator ?? group.creator
         return {
           ...group,
           ...existing.dirName === undefined ? {} : { dirName: existing.dirName },
           ...existing.boardUrl === undefined ? {} : { boardUrl: existing.boardUrl },
+          ...creator === undefined ? {} : { creator },
         }
       })
       if (sameGroups(global.get().groups, merged)) return global.get().groups
@@ -253,6 +274,7 @@ export class AgentGroupRegistry extends Service {
         name: group.name,
         sessionIds: group.sessionIds,
         ...group.dirName === undefined ? {} : { dirName: group.dirName },
+        ...group.creator === undefined ? {} : { creator: group.creator },
         boardUrl,
       })
       if (group.boardUrl === next.boardUrl) return group

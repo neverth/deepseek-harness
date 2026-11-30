@@ -243,4 +243,36 @@ describe('AgentGroupRegistry', () => {
     const registry = new AgentGroupRegistry(ctx)
     expect(() => registry.list()).toThrow(/not initialized/)
   })
+
+  it('records creator once on ensure/replace and preserves it across edits and board updates', async () => {
+    const { registry, pool } = await harness()
+    const created = await registry.ensure('Release', 'liyang.112@bytedance.com')
+    expect(created.creator).toBe('liyang.112')
+
+    // Re-ensuring an existing group does not overwrite its original creator.
+    const existing = await registry.ensure('Release', 'other.user')
+    expect(existing.creator).toBe('liyang.112')
+
+    // Browser pushes renaming or attempting to change/omit creator keep the original creator.
+    const replaced = await registry.replace([
+      { id: created.id, name: 'Release v2', sessionIds: [SessionId('s1')], creator: 'other.user' },
+      { id: 'custom:2', name: 'Browser group', sessionIds: [], creator: 'alice@bytedance.com' },
+    ])
+    expect(replaced[0]?.creator).toBe('liyang.112')
+    expect(replaced[1]?.creator).toBe('alice')
+
+    // Updating the board URL preserves creator too.
+    await registry.setBoardUrl(created.id, 'https://boards.example/qa')
+    expect(registry.list()[0]?.creator).toBe('liyang.112')
+
+    // Creator survives reload from the same storage medium.
+    const reopened = await harness(pool)
+    expect(reopened.registry.list().map(entry => entry.creator)).toEqual(['liyang.112', 'alice'])
+  })
+
+  it('rejects invalid creator labels containing whitespace or exceeding max length', async () => {
+    const { registry } = await harness()
+    await expect(registry.ensure('Bad space', 'bad user')).rejects.toThrow(/whitespace or control characters/)
+    await expect(registry.ensure('Too long', 'a'.repeat(65))).rejects.toThrow()
+  })
 })
