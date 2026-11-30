@@ -992,6 +992,15 @@ describe('operator-scoped connect', () => {
       } finally { await restarted.dispose() }
     } finally { await host.dispose() }
   })
+
+  it('authenticates credential-less requests through connection.authentication when requireBrowserAuth is false', async () => {
+    const host = await mounted({ requireBrowserAuth: false })
+    try {
+      expect(host.ctx.connection.authentication.authenticate({ headers: { host: 'localhost' } }))
+        .toEqual({ peer: host.connection.browserPeer })
+      expect(host.connection.admit(fakeRequest({ host: 'evil.example' }))).toEqual({ rejection: 403 })
+    } finally { await host.dispose() }
+  })
 })
 
 describe('connection node half over a real HTTP server', () => {

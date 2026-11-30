@@ -85,6 +85,14 @@ export class HostConnectionService extends Service implements HostConnectionHand
       this.disposed = true
       await this.browserPeer.dispose()
     }, 'client-connection: Peer scopes')
+    if (!this.requireBrowserAuth) {
+      // Routes such as remote-connection's `/` check `connection.authentication.authenticate()`
+      // directly after WebServer's Host/Origin fence; register the shared owner Peer so
+      // turning browser auth off suppresses the login page consistently across every route.
+      this.authentication.register({
+        authenticate: () => (this.disposed ? undefined : this.browserPeer),
+      })
+    }
     this.allowsRemoteAuthorities = trustedHosts.some(isRemoteAuthority)
     ctx.on('webserver/authorize', (request, policy) => {
       const facts = { ...request, url: request.url.href }
