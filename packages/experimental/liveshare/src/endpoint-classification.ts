@@ -157,6 +157,8 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'workspace/rename': 'owner-only', // owner renames a Workspace
   'workspace/listGroups': 'owner-only', // owner reads hand-made sidebar group membership
   'workspace/saveGroups': 'owner-only', // owner records hand-made sidebar group membership
+  'workspace/getActorPreference': 'owner-only', // owner reads per-actor sidebar filter preference
+  'workspace/setActorPreference': 'owner-only', // owner saves per-actor sidebar filter preference
   'workspace/saveViewSnapshot': 'owner-only', // owner backs up the browser's view state
   'workspace/unarchiveSession': 'owner-only', // owner unarchives a Session
   'workspace/unpinSession': 'owner-only', // owner unpins a Session

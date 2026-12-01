@@ -11,8 +11,10 @@ import { WorkspaceCommands } from './commands.ts'
 import { DirectoryPickerController } from './directory-picker.ts'
 import { WorkspaceFeed, workspaceView } from './feed.ts'
 import { WorkspaceViewStore } from './view.ts'
+import { ActorPreferencesStore } from './actor-preferences.ts'
 import { defaultWorkspaceDirectory, validateDocumentsDirectory } from './default-directory.ts'
 import type {
+  ActorPreference,
   AgentGroupsValue,
   WorkspaceArchiveSessionRequest,
   WorkspaceArchiveValue,
@@ -22,6 +24,7 @@ import type {
   WorkspaceDeleteRequest,
   WorkspaceDeleteValue,
   WorkspaceFollowFrame,
+  WorkspaceGetActorPreferenceRequest,
   WorkspaceId,
   WorkspaceInsertBeforeRequest,
   WorkspaceInsertSessionBeforeRequest,
@@ -30,6 +33,7 @@ import type {
   WorkspacePinValue,
   WorkspaceRenameRequest,
   WorkspaceSaveGroupsRequest,
+  WorkspaceSetActorPreferenceRequest,
   WorkspaceUnarchiveSessionRequest,
   WorkspaceUnpinSessionRequest,
   WorkspaceValue,
@@ -40,6 +44,7 @@ import type {
 export type * from './types.ts'
 export { DirectoryPickerController } from './directory-picker.ts'
 export { WorkspaceViewStore, workspaceViewDomain } from './view.ts'
+export { ActorPreferencesStore, actorPreferencesDomain, DEFAULT_ACTOR_PREFERENCE } from './actor-preferences.ts'
 
 /** First-use directory policy for the Host account. */
 export interface Config {
@@ -72,6 +77,7 @@ export class WorkspaceController extends TypertRemoteService {
   private readonly commands: WorkspaceCommands
   private readonly feed: WorkspaceFeed
   private readonly view: WorkspaceViewStore
+  private readonly actorPreferences: ActorPreferencesStore
 
   /**
    * @param ctx - Host context containing the Workspace registry.
@@ -85,6 +91,7 @@ export class WorkspaceController extends TypertRemoteService {
     this.commands = new WorkspaceCommands(ctx)
     this.feed = new WorkspaceFeed(ctx)
     this.view = new WorkspaceViewStore(ctx)
+    this.actorPreferences = new ActorPreferencesStore(ctx)
     // This package is the Loader entry for both Remote owners it hosts: the
     // directory-picking seam is abstract and never an entry itself. The child
     // stays pending until a picking backend is composed, so a host without one
@@ -230,6 +237,26 @@ export class WorkspaceController extends TypertRemoteService {
   @Remote('saveGroups')
   async saveGroups(request: WorkspaceSaveGroupsRequest): Promise<AgentGroupsValue> {
     return { groups: await this.ctx.agentGroups.replace(request.groups) }
+  }
+
+  /**
+   * Read one actor's Host-persisted sidebar filter preference.
+   * @param request - actor identifier (email prefix).
+   * @returns saved preference, defaulting to `{ onlyMine: false }`.
+   */
+  @Remote('getActorPreference')
+  getActorPreference(request: WorkspaceGetActorPreferenceRequest): Promise<ActorPreference> {
+    return this.actorPreferences.get(request.actor)
+  }
+
+  /**
+   * Persist one actor's sidebar filter preference on the Host.
+   * @param request - actor identifier and desired `onlyMine` state.
+   * @returns stored preference.
+   */
+  @Remote('setActorPreference')
+  setActorPreference(request: WorkspaceSetActorPreferenceRequest): Promise<ActorPreference> {
+    return this.actorPreferences.set(request.actor, { onlyMine: request.onlyMine })
   }
 
   /**

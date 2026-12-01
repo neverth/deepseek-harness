@@ -78,6 +78,27 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+.onlyMineWrap {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding-right: 4px;
+}
+
+.onlyMineToggle {
+  gap: 5px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+
+@media (hover: hover) {
+  .onlyMineToggle:hover {
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
 .root:not(.rail) .sectionHeader.searchSpacingMotion {
   transition:
     margin-right 180ms var(--ds-ease-in-out),

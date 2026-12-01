@@ -18,7 +18,7 @@ import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, us
 import clsx from 'clsx'
 import { WorkspaceDialogs } from './WorkspaceDialogs.tsx'
 import {
-  AnimatedRows, HoverCardGroup, IconArchiveCheckOutlineRegular, IconArchiveOffOutlineRegular, IconArchiveOutlineRegular,
+  AnimatedRows, Checkbox, HoverCardGroup, IconArchiveCheckOutlineRegular, IconArchiveOffOutlineRegular, IconArchiveOutlineRegular,
   IconChevronsUpDownOutlineRegular, IconClockOutlineRegular, IconCloseFillRegular,
   IconFlatListOutlineRegular, IconFolderCloseRegular, IconFolderOpenOutlineRegular, IconProjectAddOutlineRegular,
   IconQueueOutlineRegular, IconSearchOutlineRegular, IconSlidersTwoOutlineRegular,
@@ -41,6 +41,7 @@ import {
 import { ProjectRowItem, SearchResultItem, SessionNodeItem } from './Rows.tsx'
 import { FLAT_SESSION_ORDER_KEY, type SessionGroupBy } from '../stores.ts'
 import { MODEL_LAUNCH_WORKSPACE_TITLE } from '../launch.ts'
+import { filterCustomGroupsForActor, filterUngroupedSessionsForActor } from '../only-mine.ts'
 import { WorkspacePickFlow } from '../WorkspacePicker.tsx'
 import { CustomGroupTree, type CustomGroupTreeProps, NewGroupInput, useCustomGroupModels } from './CustomGroupTree.tsx'
 import { useDragAutoScroll, useNativeDragAcceptance, workspaceGroupHalf } from './drag-auto-scroll.ts'
@@ -881,6 +882,9 @@ export function WorkspaceBrowser({
   searchResultLimit,
   useDirectoryFlow,
   useLaunch,
+  useOnlyMine,
+  useActor,
+  setOnlyMine,
   useHostInfo,
   useShortcuts,
   useWorkspaceShortcuts,
@@ -892,6 +896,8 @@ export function WorkspaceBrowser({
   t,
 }: WorkspaceBrowserProps) {
   const launch = useLaunch(state => state)
+  const onlyMine = useOnlyMine(state => state)
+  const actor = useActor(state => state)
   const home = useHostInfo(info => info.home)
   const shortcuts = useShortcuts(rows => rows)
   const searchShortcut = shortcuts.find(row => row.id === 'session.search')
@@ -998,8 +1004,31 @@ export function WorkspaceBrowser({
       currentBlank !== undefined && flatMemberIds.includes(currentBlank) ? currentBlank : undefined,
     )
   }, [currentBlank, flatMemberIds, list.byId, orderBy, orderState, sessionOrderByAccount])
+  const activeOnlyMine = templateMode && onlyMine && actor !== undefined
+  const filteredCustom = useMemo(() => filterCustomGroupsForActor({
+    groups: shownCustomGroups,
+    customMembers,
+    sessionsById: list.byId,
+    actor,
+    onlyMine: activeOnlyMine,
+    currentBlankId: currentBlank,
+  }), [activeOnlyMine, actor, currentBlank, customMembers, list.byId, shownCustomGroups])
+  const filteredFlatMemberIds = useMemo(() => filterUngroupedSessionsForActor(
+    flatMemberIds,
+    list.byId,
+    actor,
+    activeOnlyMine,
+    currentBlank,
+  ), [activeOnlyMine, actor, currentBlank, flatMemberIds, list.byId])
   const { customMemberships, orderedCustomUngroupedSessionIds } = useCustomGroupModels({
-    customGroups: shownCustomGroups, customMembers, flatMemberIds, list, orderBy, orderState, sessionOrderByAccount, currentBlank,
+    customGroups: filteredCustom.groups,
+    customMembers: filteredCustom.customMembers,
+    flatMemberIds: filteredFlatMemberIds,
+    list,
+    orderBy,
+    orderState,
+    sessionOrderByAccount,
+    currentBlank,
   })
   const activeSessionOrders = useMemo<Readonly<Record<string, readonly SessionId[]>>>(() => Object.fromEntries([
     ...orderedWorkspaces.map(workspace => [workspace.workspaceId, workspace.sessionIds] as const),
@@ -1265,6 +1294,19 @@ export function WorkspaceBrowser({
             </div>
           </div>
         )}
+        {wide && templateMode && (
+          <div
+            className={clsx(css.onlyMineWrap, searchExpanded && css.headerActionsHidden)}
+            data-only-mine-filter=""
+          >
+            <Checkbox
+              checked={onlyMine}
+              onChange={setOnlyMine}
+              label={t('filter.onlyMine')}
+              className={css.onlyMineToggle}
+            />
+          </div>
+        )}
         {!templateMode && (
           <div className={clsx(css.headerActions, wide && searchExpanded && css.headerActionsHidden)}>
             {wide && (
@@ -1404,7 +1446,7 @@ export function WorkspaceBrowser({
                   rowState={rowState}
                   empty={<EmptySessions rowState={rowState} onLeaveArchivedOnly={leaveArchivedOnly} t={t} />}
                   workspaceReady={workspaceReady}
-                  animationResetKey={`${shownGroupBy}/${orderBy}/${archivedFilter}`}
+                  animationResetKey={`${shownGroupBy}/${orderBy}/${archivedFilter}/${activeOnlyMine ? 'mine' : 'all'}`}
                   useSessionStatus={useSessionStatus}
                   open={guardedOpen}
                   onSessionRenameRequest={requestSessionRename}

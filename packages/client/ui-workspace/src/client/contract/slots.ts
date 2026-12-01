@@ -295,7 +295,13 @@ export type WorkspaceBrowserInjected = {
     hostInfo: HostObservable<RemoteHostFacts>
     workspaceShortcuts: HostObservable<WorkspaceShortcutState>
     shortcuts: HostObservable<readonly ShortcutCatalogEntry[]>
+    /** Whether `template=modellaunch` currently filters the sidebar to the active actor. */
+    onlyMine: HostObservable<boolean>
+    /** Normalized operator email prefix on `template=modellaunch` pages, or undefined when unset. */
+    actor: HostObservable<string | undefined>
   }
+  /** Persist and publish the operator's "Only mine" sidebar filter toggle. */
+  setOnlyMine: (next: boolean) => void
   /** Open the browser search and focus its input. */
   requestSearch: () => void
   /** Request the existing directory picker. */

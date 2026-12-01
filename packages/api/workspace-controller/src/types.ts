@@ -16,6 +16,12 @@ export type { DirectoryEntry, DirectoryListing } from '@deepseek-ai/dsh-host-dir
 import type { WorkspaceViewDocument, WorkspaceViewSnapshot } from './view.ts'
 export type { WorkspaceViewDocument, WorkspaceViewSnapshot }
 
+/** One actor's Host-persisted sidebar filter preference. */
+export interface ActorPreference {
+  /** Whether the sidebar shows only Sessions/groups related to this actor. */
+  readonly onlyMine: boolean
+}
+
 /** One durable Workspace projected for browser consumers. */
 export interface WorkspaceView {
   readonly workspaceId: WorkspaceId
@@ -139,6 +145,17 @@ export interface AgentGroupsValue {
 /** One client's push of its complete hand-made group document. */
 export interface WorkspaceSaveGroupsRequest {
   readonly groups: readonly AgentGroupView[]
+}
+
+/** Read one actor's Host-persisted sidebar filter preference. */
+export interface WorkspaceGetActorPreferenceRequest {
+  readonly actor: string
+}
+
+/** Save one actor's Host-persisted sidebar filter preference. */
+export interface WorkspaceSetActorPreferenceRequest {
+  readonly actor: string
+  readonly onlyMine: boolean
 }
 
 /** DOM-insertBefore-like Session membership order mutation. */

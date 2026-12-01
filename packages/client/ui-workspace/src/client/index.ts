@@ -57,7 +57,8 @@ import { NO_WORKSPACE_LAUNCH, readWorkspaceLaunch } from './launch.ts'
 import { UiWorkspaceService } from './navigation.ts'
 import { createWorkspaceViewStore } from './stores.ts'
 import { mirrorViewSnapshots } from './view-host.ts'
-import { readModelLaunchActor } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { createModelLaunchActorSource, readModelLaunchActor } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { shouldFallbackToAllForGroup } from './only-mine.ts'
 import { SessionInitiatorHover, SessionInitiatorTrailing, type SessionInitiatorInjected } from './SessionInitiatorBadge.tsx'
 import { WorkspaceBrowser } from './rows/WorkspaceBrowser.tsx'
 import { ArchiveSessionRowButton, SessionArchiveConfirmDialog } from './session-actions/ArchiveSession.tsx'
@@ -383,8 +384,92 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
       ? [{ id: 'delete', label: ctx.locale.bind(NS)('delete.workspace'), icon: { key: 'workspace.delete' }, danger: true, separatorBefore: true,
         run: () => { requestWorkspaceAction(workspaceId, displayTitle, 'delete') } }] : [],
   }), 'workspace: delete menu action')
+  const actorSource = createModelLaunchActorSource()
+  ctx.effect(() => () => { actorSource.dispose() }, 'ui-workspace: modellaunch actor source')
+  // Per-actor "Only mine" filter for `template=modellaunch`, persisted on the
+  // Host (`actor_preferences.json`) and defaulting to false (show all).
+  const onlyMineStore = createSnapshotStore<boolean>(false)
+  let preferenceRequestSeq = 0
+  let loadedPreferenceActor: string | undefined
+  let autoFallbackGroupId: string | undefined
+  const setOnlyMine = (next: boolean): void => {
+    preferenceRequestSeq++
+    onlyMineStore.set(next)
+    const actor = actorSource.getSnapshot()
+    if (actor === undefined) return
+    void workspaces.setActorPreference(actor, next).catch((reason: unknown) => {
+      console.warn('[ui-workspace] saving actor preference failed:', reason)
+    })
+  }
+  ctx.effect(() => {
+    const loadForActor = (): void => {
+      if (uiWorkspace.launchState.getSnapshot().template !== 'modellaunch') return
+      const actor = actorSource.getSnapshot()
+      if (actor === undefined) {
+        loadedPreferenceActor = undefined
+        onlyMineStore.set(false)
+        return
+      }
+      if (actor === loadedPreferenceActor) return
+      loadedPreferenceActor = actor
+      const seq = ++preferenceRequestSeq
+      void workspaces.getActorPreference(actor).then((pref) => {
+        if (seq !== preferenceRequestSeq || actorSource.getSnapshot() !== actor) return
+        onlyMineStore.set(pref.onlyMine)
+      }).catch((reason: unknown) => {
+        console.warn('[ui-workspace] loading actor preference failed:', reason)
+      })
+    }
+    loadForActor()
+    const stopActor = actorSource.subscribe(loadForActor)
+    const stopLaunch = uiWorkspace.launchState.subscribe(loadForActor)
+    return () => {
+      stopActor()
+      stopLaunch()
+    }
+  }, 'ui-workspace: load actor preference')
+  // Deep-linked `?group=custom:N`: if the target group exists but would be
+  // hidden by "Only mine", automatically switch back to "Show all" and expand
+  // the group so the navigation lands on it.
+  ctx.effect(() => {
+    const reconcileDeepLink = (): void => {
+      const launch = uiWorkspace.launchState.getSnapshot()
+      if (launch.template !== 'modellaunch' || launch.groupId === undefined) {
+        autoFallbackGroupId = undefined
+        return
+      }
+      if (autoFallbackGroupId === launch.groupId) return
+      const sessionSnapshot = sessions.list.getSnapshot()
+      if (sessionSnapshot.phase !== 'ready') return
+      const viewSnapshot = viewInstance.getSnapshot()
+      if (!shouldFallbackToAllForGroup({
+        groupId: launch.groupId,
+        groups: viewSnapshot.customGroups,
+        customMembers: viewSnapshot.customMembers,
+        sessionsById: sessionSnapshot.byId,
+        actor: actorSource.getSnapshot(),
+        onlyMine: onlyMineStore.getSnapshot(),
+      })) return
+      autoFallbackGroupId = launch.groupId
+      setOnlyMine(false)
+      if (viewSnapshot.groupExpansion[launch.groupId] !== true) {
+        viewInstance.actions.setGroupExpanded(launch.groupId, true)
+      }
+    }
+    reconcileDeepLink()
+    const stops = [
+      onlyMineStore.subscribe(reconcileDeepLink),
+      actorSource.subscribe(reconcileDeepLink),
+      viewInstance.subscribe(reconcileDeepLink),
+      sessions.list.subscribe(reconcileDeepLink),
+      uiWorkspace.launchState.subscribe(reconcileDeepLink),
+    ]
+    return () => { for (const stop of stops) stop() }
+  }, 'ui-workspace: deep-link only-mine fallback')
+
   const browserInjected = (): WorkspaceBrowserInjected => ({
     settleWorkspaceAction: () => { workspaceActionRequest.set(null) },
+    setOnlyMine,
     // Explicit group actions keep their target; unscoped New Session inherits
     // the current Session Workspace before the recent-Workspace fallback.
     startSession: (workspaceId, options) => { uiWorkspace.startSession(workspaceId, options) },
@@ -413,8 +498,11 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     requestAddWorkspace: shortcutControls.add,
     closeAddWorkspace: shortcutControls.closeAdd,
     setDirectoryBusy: shortcutControls.directoryBusy,
-    hooks: { launch: uiWorkspace.launchState, workspaceActionRequest, contextMenuOpener: ctx.contextMenus.opener, directoryFlow: browserFlowSource, hostInfo,
-      workspaceShortcuts: shortcutControls.state, shortcuts: ctx.shortcuts.catalog },
+    hooks: {
+      launch: uiWorkspace.launchState, workspaceActionRequest, contextMenuOpener: ctx.contextMenus.opener,
+      directoryFlow: browserFlowSource, hostInfo, workspaceShortcuts: shortcutControls.state,
+      shortcuts: ctx.shortcuts.catalog, onlyMine: onlyMineStore, actor: actorSource,
+    },
   })
   const pickerInjected = (directoryFlow: HostObservable<boolean>) => (): WorkspacePickerInjected => ({
     createWorkspace: input => workspaces.create(input),

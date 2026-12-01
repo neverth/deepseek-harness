@@ -1,7 +1,7 @@
 /** Test-owned workspaces face: the renderer standard-kit observable plus recorded actions. */
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type {
-  AgentGroupView, IWorkspaces, WorkspaceId, WorkspaceSnapshot, WorkspaceView, WorkspaceViewDocument,
+  ActorPreference, AgentGroupView, IWorkspaces, WorkspaceId, WorkspaceSnapshot, WorkspaceView, WorkspaceViewDocument,
 } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
@@ -224,5 +224,17 @@ export class TestWorkspaces implements IWorkspaces {
     this.calls.push({ method: 'saveGroups', args: [groups] })
     const stub = this.stubs.get('saveGroups')
     if (stub !== undefined) await (stub(groups) as Promise<void>)
+  }
+
+  async getActorPreference(actor: string): Promise<ActorPreference> {
+    this.calls.push({ method: 'getActorPreference', args: [actor] })
+    const stub = this.stubs.get('getActorPreference')
+    return stub === undefined ? { onlyMine: false } : await (stub(actor) as Promise<ActorPreference>)
+  }
+
+  async setActorPreference(actor: string, onlyMine: boolean): Promise<ActorPreference> {
+    this.calls.push({ method: 'setActorPreference', args: [actor, onlyMine] })
+    const stub = this.stubs.get('setActorPreference')
+    return stub === undefined ? { onlyMine } : await (stub(actor, onlyMine) as Promise<ActorPreference>)
   }
 }

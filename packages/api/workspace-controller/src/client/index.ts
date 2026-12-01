@@ -19,7 +19,7 @@ export type {
 export { WorkspaceArchiveError, WorkspaceController, WorkspaceCreateError } from './service.ts'
 export type { IWorkspaces, WorkspaceSource } from './service.ts'
 export type {
-  AgentGroupView, AgentGroupsValue, SessionActivity, SessionActivityItem, SessionActivityKind,
+  ActorPreference, AgentGroupView, AgentGroupsValue, SessionActivity, SessionActivityItem, SessionActivityKind,
   SessionActivityKindMap, WorkspaceId, WorkspaceView, WorkspaceViewDocument,
 } from '../types.ts'
 

@@ -249,6 +249,14 @@ class FakeWorkspaces implements IWorkspaces {
     this.hostGroups = groups
     this.savedGroups = [...this.savedGroups, groups]
   }
+
+  async getActorPreference(): Promise<{ readonly onlyMine: boolean }> {
+    return { onlyMine: false }
+  }
+
+  async setActorPreference(_actor: string, onlyMine: boolean): Promise<{ readonly onlyMine: boolean }> {
+    return { onlyMine }
+  }
 }
 
 const listing: DirectoryListing = {

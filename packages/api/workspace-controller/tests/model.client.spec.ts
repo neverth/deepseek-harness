@@ -179,6 +179,18 @@ class FakeWorkspaceRemote implements WorkspaceRemote {
     return this.onSaveGroups(request)
   }
 
+  getActorPreference(request: { readonly actor: string }): Promise<RemoteResult<{ readonly onlyMine: boolean }>> {
+    this.record('getActorPreference', request)
+    return Promise.resolve(remoteOk({ onlyMine: false }))
+  }
+
+  setActorPreference(
+    request: { readonly actor: string; readonly onlyMine: boolean },
+  ): Promise<RemoteResult<{ readonly onlyMine: boolean }>> {
+    this.record('setActorPreference', request)
+    return Promise.resolve(remoteOk({ onlyMine: request.onlyMine }))
+  }
+
   follow(_signal?: AbortSignal): RemoteStreamHandle<WorkspaceFollowFrame, never> {
     return streamHandle<WorkspaceFollowFrame>((async function* () {})())
   }

@@ -5,6 +5,7 @@ import type {} from '@deepseek-ai/dsh-api-workspace-controller/remote'
 import { isRemoteFailure } from '@deepseek-ai/dsh-api-gateway/client'
 import type { RemoteFailure, RemoteResult, TypertClientRemote } from '@deepseek-ai/dsh-typert-protocol'
 import type {
+  ActorPreference,
   AgentGroupView,
   AgentGroupsValue,
   WorkspaceArchiveSessionRequest,
@@ -285,6 +286,25 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
    */
   saveGroups(groups: readonly AgentGroupView[]): Promise<RemoteResult<AgentGroupsValue>> {
     return this.remote.saveGroups({ groups })
+  }
+
+  /**
+   * Read one actor's Host-persisted sidebar filter preference.
+   * @param actor - actor email prefix.
+   * @returns generated Remote result carrying the saved or default preference.
+   */
+  getActorPreference(actor: string): Promise<RemoteResult<ActorPreference>> {
+    return this.remote.getActorPreference({ actor })
+  }
+
+  /**
+   * Persist one actor's sidebar filter preference on the Host.
+   * @param actor - actor email prefix.
+   * @param onlyMine - whether to show only Sessions/groups related to this actor.
+   * @returns generated Remote result carrying the stored preference.
+   */
+  setActorPreference(actor: string, onlyMine: boolean): Promise<RemoteResult<ActorPreference>> {
+    return this.remote.setActorPreference({ actor, onlyMine })
   }
 
   /**
