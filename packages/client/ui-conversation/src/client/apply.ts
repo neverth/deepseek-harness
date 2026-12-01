@@ -38,6 +38,7 @@ import { formatFileMention } from '@deepseek-ai/dsh-file-reference/grammar'
 import { workspaceTitleOf } from '@deepseek-ai/dsh-util-workspace-path'
 import { ConversationController, UnsupportedImageMediaTypeError, isImageMediaType } from './service.ts'
 import type { IConversation } from './service.ts'
+import { TurnNotifier, TurnRunningEdges, type TurnNoticePermission } from './notifications.ts'
 import { ComposerBlockRegistry } from './input/blocks.ts'
 import type { ComposerBlock } from './contract/composer-blocks.ts'
 import { InputHub } from './input/hub.ts'
@@ -646,4 +647,65 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
   })
   ctx.plugin(todoDockEntry)
   ctx.plugin(queueDockEntry)
+
+  // Desktop notifications for finished Turns. Every branch degrades quietly:
+  // the API is absent outside a secure context, permission may be denied, and
+  // a cross-origin iframe host decides whether it forwards the permission.
+  const noticePermission = (): TurnNoticePermission => {
+    if (typeof window === 'undefined' || !window.isSecureContext) return 'unsupported'
+    if (typeof Notification === 'undefined') return 'unsupported'
+    return Notification.permission
+  }
+  const turnNotifier = new TurnNotifier({
+    permission: noticePermission,
+    show: (notice, onActivate) => {
+      const shown = new Notification(notice.title, { body: notice.body, tag: notice.sessionId })
+      shown.addEventListener('click', () => {
+        window.focus()
+        onActivate()
+        shown.close()
+      })
+    },
+  }, facts => ({
+    title: t('notify.turn.title', { session: facts.title ?? t('notify.turn.untitled') }),
+    body: facts.initiator === undefined
+      ? t('notify.turn.body')
+      : t('notify.turn.body.by', { actor: facts.initiator }),
+  }))
+  ctx.effect(() => {
+    const edges = new TurnRunningEdges()
+    const notifyFinished = (): void => {
+      const list = sessions.list.getSnapshot()
+      if (list.phase !== 'ready') return
+      const present = new Set<string>(list.ids)
+      for (const id of list.ids) {
+        const summary = list.byId[id]
+        if (summary === undefined || !edges.observe(id, summary.running)) continue
+        // A New Session has no completed Turn to report.
+        if (summary.blank) continue
+        turnNotifier.notify({
+          sessionId: id,
+          title: summary.title,
+          initiator: summary.projectionValues?.sessionInitiator ?? undefined,
+          viewer: actorSource.getSnapshot(),
+          watching: document.visibilityState === 'visible' && (summary.retainedBy.mainView ?? 0) > 0,
+        }, () => { workspaceNavigation.openSession(id) })
+      }
+      edges.retain(present)
+    }
+    return sessions.list.subscribe(notifyFinished)
+  }, 'ui-conversation: turn notifications')
+  // Browsers require a gesture before asking; the first pointer press on the
+  // page is the earliest one that is unambiguously the operator's.
+  ctx.effect(() => {
+    if (typeof window === 'undefined' || noticePermission() !== 'default') return () => {}
+    const ask = (): void => {
+      window.removeEventListener('pointerdown', ask, true)
+      void Notification.requestPermission().catch(() => {
+        // A refused prompt leaves the page functional; the next load asks again.
+      })
+    }
+    window.addEventListener('pointerdown', ask, true)
+    return () => { window.removeEventListener('pointerdown', ask, true) }
+  }, 'ui-conversation: notification permission')
 }
