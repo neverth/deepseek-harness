@@ -8,6 +8,7 @@ import type { ISessions, SessionBinding } from '@deepseek-ai/dsh-api-session-con
 import {
   createModelLaunchActorSource,
   IconPaperclipOutlineRegular,
+  isTrustedActorOrigin,
   NO_WORKSPACE_LAUNCH,
   type WorkspaceLaunch,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
@@ -648,10 +649,13 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
   ctx.plugin(todoDockEntry)
   ctx.plugin(queueDockEntry)
 
-  // Desktop notifications for finished Turns. Every branch degrades quietly:
-  // the API is absent outside a secure context, permission may be denied, and
-  // a cross-origin iframe host decides whether it forwards the permission.
+  // Desktop notifications for finished Turns. Cross-origin iframes are denied
+  // the Notification API by Chromium regardless of `allow`, so an embedded
+  // page delegates display to its top-level host (MLT) over postMessage; a
+  // top-level HTTPS page shows the Notification directly.
+  const embedded = typeof window !== 'undefined' && window.self !== window.top
   const noticePermission = (): TurnNoticePermission => {
+    if (embedded) return 'granted'
     if (typeof window === 'undefined' || !window.isSecureContext) return 'unsupported'
     if (typeof Notification === 'undefined') return 'unsupported'
     return Notification.permission
@@ -659,6 +663,19 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
   const turnNotifier = new TurnNotifier({
     permission: noticePermission,
     show: (notice, onActivate) => {
+      if (embedded) {
+        try {
+          window.parent.postMessage({
+            type: 'dsh:turn-finished',
+            sessionId: notice.sessionId,
+            title: notice.title,
+            body: notice.body,
+          }, '*')
+        } catch (_error: unknown) {
+          // Parent frame may be unreachable; keep the turn completion quiet.
+        }
+        return
+      }
       const shown = new Notification(notice.title, { body: notice.body, tag: notice.sessionId })
       shown.addEventListener('click', () => {
         window.focus()
@@ -678,6 +695,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
       const list = sessions.list.getSnapshot()
       if (list.phase !== 'ready') return
       const present = new Set<string>(list.ids)
+      const focused = typeof document !== 'undefined' && document.visibilityState === 'visible' && document.hasFocus()
       for (const id of list.ids) {
         const summary = list.byId[id]
         if (summary === undefined || !edges.observe(id, summary.running)) continue
@@ -688,17 +706,31 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
           title: summary.title,
           initiator: summary.projectionValues?.sessionInitiator ?? undefined,
           viewer: actorSource.getSnapshot(),
-          watching: document.visibilityState === 'visible' && (summary.retainedBy.mainView ?? 0) > 0,
+          watching: focused && (summary.retainedBy.mainView ?? 0) > 0,
         }, () => { workspaceNavigation.openSession(id) })
       }
       edges.retain(present)
     }
+    notifyFinished()
     return sessions.list.subscribe(notifyFinished)
   }, 'ui-conversation: turn notifications')
-  // Browsers require a gesture before asking; the first pointer press on the
-  // page is the earliest one that is unambiguously the operator's.
+  // Let the top-level host (MLT) focus the notified Session when clicked.
   ctx.effect(() => {
-    if (typeof window === 'undefined' || noticePermission() !== 'default') return () => {}
+    if (!embedded || typeof window === 'undefined') return () => {}
+    const onMessage = (event: MessageEvent): void => {
+      if (!isTrustedActorOrigin(event.origin)) return
+      const data = event.data as { readonly type?: unknown; readonly sessionId?: unknown } | null
+      if (typeof data !== 'object' || data === null || data.type !== 'mlt:open-session') return
+      if (typeof data.sessionId !== 'string' || data.sessionId === '') return
+      workspaceNavigation.openSession(data.sessionId as SessionId)
+    }
+    window.addEventListener('message', onMessage)
+    return () => { window.removeEventListener('message', onMessage) }
+  }, 'ui-conversation: notification activation')
+  // Browsers require a gesture before asking on top-level pages; embedded
+  // pages leave permission requests to their top-level host.
+  ctx.effect(() => {
+    if (embedded || typeof window === 'undefined' || noticePermission() !== 'default') return () => {}
     const ask = (): void => {
       window.removeEventListener('pointerdown', ask, true)
       void Notification.requestPermission().catch(() => {
