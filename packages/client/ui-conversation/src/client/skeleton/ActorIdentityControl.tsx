@@ -1,8 +1,13 @@
 /**
- * Top-right identity button and mandatory setup modal for `template=modellaunch`
- * pages. Entering `template=modellaunch` without a saved email prefix opens a
- * non-dismissible modal requiring one; once set, the header button opens an
- * anchored popover to switch identities. Renders nothing outside `modellaunch`.
+ * Top-right operator identity control for `template=modellaunch` pages.
+ *
+ * - Embedded inside MLT or served through `aml-qa-tools.bytedance.net`:
+ *   identity comes strictly from MLT's SSO `postMessage` injection and is
+ *   displayed read-only (no manual override UI). If opened directly without
+ *   an injected identity, a non-dismissible prompt links back to MLT.
+ * - Direct devbox / local access (for example `http://10.37.242.122:3080/?template=modellaunch`):
+ *   retains the mandatory setup modal and anchored edit popover so developers
+ *   can customize their identity locally.
  */
 import clsx from 'clsx'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -36,12 +41,30 @@ export type ActorIdentityControlProps =
 type ActorErrorReason = 'required' | 'invalid' | 'tooLong'
 
 const NOOP = (): void => {}
+const MLT_WORKBENCH_URL = 'https://mlt.gf.bytedance.net/#/model-launch-workbench'
+const MANAGED_PROXY_HOST = 'aml-qa-tools.bytedance.net'
 
 /**
- * Compact header button + anchored edit popover + mandatory first-visit modal
- * for setting the operator identity on `template=modellaunch` pages.
+ * Whether manual actor customization is allowed on the current page.
+ * Direct devbox/local URLs allow customization; MLT iframes and the managed
+ * HTTPS proxy (`aml-qa-tools.bytedance.net`) use MLT-injected SSO identity only.
+ * @param win - optional window-like object for tests.
+ * @returns true when manual identity input and editing are enabled.
+ */
+export function allowsCustomModelLaunchActor(
+  win: { readonly self: unknown; readonly top: unknown; readonly location: { readonly hostname: string } } | undefined
+    = typeof window === 'undefined' ? undefined : window,
+): boolean {
+  if (win === undefined) return true
+  if (win.self !== win.top) return false
+  return win.location.hostname.toLowerCase() !== MANAGED_PROXY_HOST
+}
+
+/**
+ * Top-right identity badge (read-only under MLT/proxy, editable on direct
+ * devbox URLs) for `template=modellaunch` pages.
  * @param props - derived slot props supplying the launch template, actor, and locale.
- * @returns the control (and mandatory modal while unset) on `template=modellaunch`, otherwise null.
+ * @returns the control (and setup/login prompt while unset) on `template=modellaunch`, otherwise null.
  */
 export function ActorIdentityControl({ useLaunch, useActor, setActor, t }: ActorIdentityControlProps) {
   const launch = useLaunch(s => s)
@@ -53,6 +76,7 @@ export function ActorIdentityControl({ useLaunch, useActor, setActor, t }: Actor
   const popoverInputRef = useRef<HTMLInputElement>(null)
 
   const isModelLaunch = launch.template === 'modellaunch'
+  const allowCustom = allowsCustomModelLaunchActor()
   const embedded = typeof window !== 'undefined' && window.self !== window.top
   const [waitingParent, setWaitingParent] = useState(() => embedded && actor === undefined)
   useEffect(() => {
@@ -70,13 +94,13 @@ export function ActorIdentityControl({ useLaunch, useActor, setActor, t }: Actor
     setError(null)
   }, [])
 
-  useDismissOnOutsidePointer(rootRef, open && !requireSetup, (next) => { if (!next) close() })
+  useDismissOnOutsidePointer(rootRef, allowCustom && open && !requireSetup, (next) => { if (!next) close() })
 
   useEffect(() => {
-    if (!open || requireSetup) return
+    if (!allowCustom || !open || requireSetup) return
     popoverInputRef.current?.focus()
     popoverInputRef.current?.select()
-  }, [open, requireSetup])
+  }, [allowCustom, open, requireSetup])
 
   useEffect(() => {
     if (!requireSetup) return
@@ -86,6 +110,45 @@ export function ActorIdentityControl({ useLaunch, useActor, setActor, t }: Actor
   }, [requireSetup])
 
   if (!isModelLaunch) return null
+
+  if (!allowCustom) {
+    const badgeLabel = actor ?? t('actor.trigger.pending')
+    const badgeTitle = actor === undefined ? t('actor.trigger.pending') : t('actor.trigger.set', { actor })
+    return (
+      <div className={css.root} ref={rootRef} data-modellaunch-actor-control="">
+        <span
+          className={clsx(css.readonlyBadge, actor !== undefined && css.triggerSet)}
+          title={badgeTitle}
+          aria-label={badgeTitle}
+          data-modellaunch-actor-readonly=""
+        >
+          <IconUserOutlineRegular size={14} className={css.icon} />
+          <span className={css.label}>{badgeLabel}</span>
+        </span>
+        <Modal
+          open={requireSetup}
+          headless
+          onClose={NOOP}
+          title={t('actor.mlt.title')}
+        >
+          <div className={css.modalBody} data-modellaunch-actor-modal="">
+            <h2 className={css.modalTitle}>{t('actor.mlt.title')}</h2>
+            <p className={css.hint}>{t('actor.mlt.hint')}</p>
+          </div>
+          <div className={css.modalFooter}>
+            <a
+              href={MLT_WORKBENCH_URL}
+              target="_top"
+              className={css.mltLinkButton}
+              data-modellaunch-mlt-login=""
+            >
+              {t('actor.mlt.open')}
+            </a>
+          </div>
+        </Modal>
+      </div>
+    )
+  }
 
   const toggle = () => {
     if (requireSetup) return
