@@ -158,4 +158,24 @@ describe('isTrustedApiRequest', () => {
     expect(isTrustedApiRequest(request({ ...markers, host: '127.0.0.999' }), [])).toBe(false)
     expect(isTrustedApiRequest(request({ ...markers, host: '128.0.0.1' }), [])).toBe(false)
   })
+
+  it('allows cross-site navigations and foreign Origins when allowCrossSite is enabled, while still enforcing Host', () => {
+    const trusted = ['aml-qa-tools.bytedance.net']
+    expect(isTrustedApiRequest(request({
+      host: 'aml-qa-tools.bytedance.net',
+      'sec-fetch-site': 'cross-site',
+      'sec-fetch-mode': 'navigate',
+      'sec-fetch-dest': 'document',
+    }), trusted, undefined, 'http:', true)).toBe(true)
+    expect(isTrustedApiRequest(request({
+      host: 'aml-qa-tools.bytedance.net',
+      origin: 'https://bytedance.larkoffice.com',
+      'sec-fetch-site': 'cross-site',
+    }), trusted, undefined, 'http:', true)).toBe(true)
+    // Untrusted Host is still refused even with allowCrossSite enabled.
+    expect(isTrustedApiRequest(request({
+      host: 'evil.example',
+      'sec-fetch-site': 'cross-site',
+    }), trusted, undefined, 'http:', true)).toBe(false)
+  })
 })

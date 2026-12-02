@@ -71,11 +71,13 @@ export class HostConnectionService extends Service implements HostConnectionHand
    * @param ctx - owning Connection plugin context.
    * @param trustedHosts - deployment authorities accepted by the Host/Origin fence.
    * @param requireBrowserAuth - false serves every Host/Origin-trusted request without a token or cookie.
+   * @param allowCrossSite - true bypasses cross-site Fetch-Metadata and Origin checks after Host validation.
    */
   constructor(
     ctx: Context,
     private readonly trustedHosts: readonly string[],
     private readonly requireBrowserAuth: boolean = true,
+    private readonly allowCrossSite: boolean = false,
   ) {
     super(ctx, 'connection')
     this.owner = ctx
@@ -147,7 +149,13 @@ export class HostConnectionService extends Service implements HostConnectionHand
   /** Check the deployment's request-source policy without credential verification. */
   private isTrustedRequest(request: ConnectionTrustRequest): boolean {
     const carrier = this.owner.get('webServer')
-    return isTrustedApiRequest(request, this.trustedHosts, carrier?.host, carrier?.protocol ?? 'http:')
+    return isTrustedApiRequest(
+      request,
+      this.trustedHosts,
+      carrier?.host,
+      carrier?.protocol ?? 'http:',
+      this.allowCrossSite,
+    )
   }
 
   /**

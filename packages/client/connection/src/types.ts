@@ -23,6 +23,16 @@ export interface ConnectionConfig {
    * itself the access control may turn it off.
    */
   requireBrowserAuth?: boolean
+  /**
+   * Whether to allow cross-site browser requests (`Sec-Fetch-Site: cross-site`
+   * and foreign `Origin` headers) once the Host authority check succeeds.
+   * Default: false.
+   *
+   * True permits external links (for example from chat/docs) and cross-site
+   * embeds in trusted internal deployments where network reachability is the
+   * access boundary.
+   */
+  allowCrossSite?: boolean
   /** Maximum buffered JSON body for every `/api` request. Default: 300 MiB. */
   maxRequestBodyBytes?: number
 }

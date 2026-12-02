@@ -293,6 +293,7 @@
         # the bind now drives this agent with the launching account's
         # permissions.
         requireBrowserAuth: false
+        allowCrossSite: true
 
     - id: authentication-token
       name: '@deepseek-ai/dsh-host-authentication-token'
