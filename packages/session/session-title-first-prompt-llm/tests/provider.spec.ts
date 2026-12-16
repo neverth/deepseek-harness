@@ -118,24 +118,25 @@ describe('first-prompt LLM title provider', () => {
       header: { config: { provider: 'main', model: 'main-model' } }, reason: 'initial',
     })
     await settle()
-    appendHumanPrompt(session, 'second input must be ignored')
+    const second = appendHumanPrompt(session, 'second input updates context')
     await settle()
 
     await ctx.sessionTitle.refresh(session)
 
     expect(adapter.requests).toHaveLength(2)
-    for (const options of adapter.requests) {
-      const text = textOf(options)
-      expect(text).toBe(`Generate the session title from this JSON array of human messages:\n${JSON.stringify([
+    expect(textOf(adapter.requests[0]!)).toBe(`Generate the session title from this JSON array of human messages:\n${JSON.stringify([
+      { seq: first.seq, text: 'first input' },
+    ])}`)
+    expect(textOf(adapter.requests[1]!)).toBe(`Update the session title from this JSON object:\n${JSON.stringify({
+      currentTitle: 'First-message model title',
+      messages: [
         { seq: first.seq, text: 'first input' },
-      ])}`)
-      expect(text).not.toContain('currentTitle')
-      expect(options.system).toBe(SYSTEM)
-      expect(options.system).not.toContain('return it exactly unchanged')
-    }
+        { seq: second.seq, text: 'second input updates context' },
+      ],
+    })}`)
     expect(ctx.sessionTitle.get(session)).toMatchObject({
       title: 'First-message model title',
-      messageSeqs: [first.seq],
+      messageSeqs: [first.seq, second.seq],
       source: { kind: 'provider', provider: providerPlugin.name, model: { provider: 'title-route', model: 'title-model' } },
     })
   })
