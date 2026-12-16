@@ -566,8 +566,14 @@ export class SessionTitleService extends Service {
     const registration = this.registration
     if (registration !== undefined && !registration.closing) {
       const count = this.titleInputOf(session).count
+      // 每 3 条用户消息自动重生成根会话标题，让话题迁移的会话标题跟上当前内容
+      const rootSession = session.header.parentSession === undefined
+        && !session.header.isSeeded
+        && session.header.origin !== 'subagent'
+      const refreshDue = rootSession && count > 1 && (count - 1) % 3 === 0
       const shouldSchedule = registration.provider.automatic === 'all-prompts'
-        || (!session.header.isSeeded && session.header.origin !== 'subagent' && count === 1 && this.get(session) === undefined)
+        || (rootSession && count === 1 && this.get(session) === undefined)
+        || refreshDue
       if (shouldSchedule) {
         const state = this.stateFor(session)
         const revision = this.supersede(state, 'newer user message superseded title generation')
