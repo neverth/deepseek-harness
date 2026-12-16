@@ -1,10 +1,17 @@
 # Short names for the Web and Desktop application commands. The package.json
 # scripts they call stay the source of truth; docs/development.md documents both.
 .DEFAULT_GOAL := help
-.PHONY: help build clean web desktop dev-web dev-desktop
+.PHONY: help build clean web desktop dev-web dev-desktop \
+        reload check deva devb switch
 
 PNPM ?= pnpm
 ARGS ?=
+
+# 本机部署（个人 fork 专用）：pm2 托管的 dsh-web。
+# 浏览器里的 UI 来自构建产物，所以"生效"必须 build 之后再重启，只有重启是不够的。
+DSH_PM2 ?= dsh-web
+DSH_PORT ?= 3080
+DSH_PM2_CONFIG ?= $(HOME)/.mine/dsh-web.pm2.config.cjs
 
 help:
 	@echo "make build        pnpm run build           complete repository build"
@@ -15,6 +22,13 @@ help:
 	@echo "make dev-desktop  pnpm run dev:desktop     build, then launch Desktop"
 	@echo "ARGS='--no-open --port 3081' forwards options to the launched application;"
 	@echo "the Web commands accept dsh web flags, the Desktop launcher accepts none."
+	@echo ""
+	@echo "本机（pm2 托管的 dsh-web）："
+	@echo "make reload       全量构建 → 重启 dsh-web → 校验前端产物已换新"
+	@echo "make deva         git checkout deva 后同上（工作区不干净会拒绝）"
+	@echo "make devb         git checkout devb 后同上"
+	@echo "make switch BRANCH=deva|devb   等价于 make deva / make devb"
+	@echo "make check        只校验服务端产物 == 仓库产物，不构建不重启"
 
 build:
 	$(PNPM) run build
@@ -33,3 +47,42 @@ dev-web:
 
 dev-desktop:
 	$(PNPM) run dev:desktop $(ARGS)
+
+# ---- 本机部署目标（个人 fork 专用）------------------------------------------
+reload:
+	@unset NODE_OPTIONS; \
+	echo "▶ 全量构建"; \
+	$(PNPM) run build || { echo "❌ 构建失败，未重启"; exit 1; }; \
+	echo "▶ 重启 $(DSH_PM2)"; \
+	if pm2 describe $(DSH_PM2) >/dev/null 2>&1; then pm2 restart $(DSH_PM2) >/dev/null; \
+	else pm2 start $(DSH_PM2_CONFIG) >/dev/null; fi; \
+	for i in 1 2 3 4 5 6 7 8 9 10; do \
+	  code=$$(curl -s -o /tmp/dsh-make-index.html -w "%{http_code}" "http://127.0.0.1:$(DSH_PORT)/"); \
+	  [ "$$code" = "200" ] && break; \
+	  sleep 1; \
+	done; \
+	echo "  首页 HTTP $$code"; \
+	served=$$(grep -oE 'assets/index-[A-Za-z0-9_-]+\.js' /tmp/dsh-make-index.html | head -1); \
+	built=$$(ls -t apps/web/dist/assets/index-*.js | head -1 | xargs basename); \
+	echo "  服务端下发: $${served:-（取不到）}"; \
+	echo "  仓库产物:   assets/$$built"; \
+	if [ "assets/$$built" = "$$served" ]; then echo "✅ 一致：前端跑的就是当前源码构建的产物"; \
+	else echo "❌ 不一致：产物没换新"; exit 1; fi
+
+check:
+	@curl -s -o /tmp/dsh-make-index.html "http://127.0.0.1:$(DSH_PORT)/"; \
+	served=$$(grep -oE 'assets/index-[A-Za-z0-9_-]+\.js' /tmp/dsh-make-index.html | head -1); \
+	built=$$(ls -t apps/web/dist/assets/index-*.js | head -1 | xargs basename); \
+	echo "  服务端下发: $${served:-（取不到）}"; \
+	echo "  仓库产物:   assets/$$built"; \
+	if [ "assets/$$built" = "$$served" ]; then echo "✅ 一致"; else echo "❌ 不一致，跑 make reload"; exit 1; fi
+
+deva devb:
+	@n=$$(git status --porcelain | grep -v '^?? .tmp/' | wc -l | tr -d ' '); \
+	if [ "$$n" != "0" ]; then echo "❌ 工作区有 $$n 项未提交改动，先处理再切分支"; exit 1; fi
+	git checkout $@
+	@$(MAKE) --no-print-directory reload
+
+switch:
+	@case "$(BRANCH)" in deva|devb) ;; *) echo "用法：make switch BRANCH=deva|devb"; exit 1;; esac
+	@$(MAKE) --no-print-directory $(BRANCH)

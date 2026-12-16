@@ -12,7 +12,7 @@ import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import { EMPTY_RESPONSE_CODE, RETRY_CODE_CHOICES } from './error.ts'
 import type { BuiltinLlmFailureCode } from './error.ts'
 
-const DEFAULT_MAX_RETRIES = 5
+const DEFAULT_MAX_RETRIES = 20
 const DEFAULT_INITIAL_DELAY_MS = 500
 const DEFAULT_MAX_DELAY_MS = 10_000
 const DEFAULT_JITTER_RATIO = 0.1

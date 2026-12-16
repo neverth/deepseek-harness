@@ -270,6 +270,8 @@
         # deployment values, for example: ['app.internal', ...ctx.webStartup.trustedHosts].
         # The listener's bind IP is accepted separately from this list.
         trustedHosts: !!js ctx.webStartup.trustedHosts
+        # 个人可信内网部署，关闭浏览器 token/cookie 鉴权，方便多端直访
+        requireBrowserAuth: false
 
     - id: authentication-token
       name: '@deepseek-ai/dsh-host-authentication-token'

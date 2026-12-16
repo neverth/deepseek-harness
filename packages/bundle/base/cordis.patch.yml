@@ -51,6 +51,9 @@
 
     - id: typert-gateway
       name: '@deepseek-ai/dsh-api-gateway'
+      config:
+        # 手机经 SSH 隧道与移动网络访问时抖动较大，放宽心跳间隔避免频繁断连重载
+        websocketHeartbeatIntervalMs: 15000
 
     # Method-level access control for non-owner Peers; the Gateway requires it,
     # and its Client half publishes the standard access Hooks.

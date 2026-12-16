@@ -74,6 +74,7 @@ export class HostConnectionService extends Service implements HostConnectionHand
   constructor(
     ctx: Context,
     private readonly trustedHosts: readonly string[],
+    private readonly requireBrowserAuth: boolean = true,
   ) {
     super(ctx, 'connection')
     this.owner = ctx
@@ -83,12 +84,18 @@ export class HostConnectionService extends Service implements HostConnectionHand
       this.disposed = true
       await this.browserPeer.dispose()
     }, 'client-connection: Peer scopes')
+    if (!this.requireBrowserAuth) {
+      // remote-connection 等路由直接查 authentication.authenticate()，免鉴权时统一注册 owner Peer 避免弹登录页
+      this.authentication.register({
+        authenticate: () => (this.disposed ? undefined : this.browserPeer),
+      })
+    }
     this.allowsRemoteAuthorities = trustedHosts.some(isRemoteAuthority)
     ctx.on('webserver/authorize', (request, policy) => {
       const facts = { ...request, url: request.url.href }
       if (!this.isTrustedRequest(facts)) return { kind: 'deny', status: 403 }
       if (policy === 'anonymous') return { kind: 'allow' }
-      const admission = this.authentication.authenticate(facts)
+      const admission = this.admit(facts)
       return 'rejection' in admission
         ? { kind: 'deny', status: admission.rejection }
         : { kind: 'allow', peer: admission.peer }
@@ -117,6 +124,7 @@ export class HostConnectionService extends Service implements HostConnectionHand
   admit(request: ConnectionTrustRequest): PeerAdmission {
     if (!this.isTrustedRequest(request)) return { rejection: 403 }
     if (this.disposed) return { rejection: 401 }
+    if (!this.requireBrowserAuth) return { peer: this.browserPeer }
     return this.authentication.authenticate(request)
   }
 
