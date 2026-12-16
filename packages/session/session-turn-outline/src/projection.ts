@@ -25,8 +25,8 @@ import { SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import type { TurnOutlineEntry, TurnOutlineState } from './types.ts'
 
-/** Prompt budget: one rail-card line (13px over ~276px), ASCII worst case included. */
-const PROMPT_PREVIEW_LIMIT = 50
+/* 放宽 prompt 预览上限至 120 字符，兼顾右侧文字大纲与侧栏两行展示。 */
+const PROMPT_PREVIEW_LIMIT = 120
 /** Response budget: three rail-card lines (12px over ~276px). */
 const RESPONSE_PREVIEW_LIMIT = 120
 
