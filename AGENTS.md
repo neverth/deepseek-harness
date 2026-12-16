@@ -1,5 +1,29 @@
 # AGENTS.md
 
+## 个人 Fork 定制目标与第一性原理规则（最高优先级）
+
+> **优先级声明**：本仓库是个人长期维护的 fork（`git@github.com:neverth/deepseek-harness.git`，主力分支 `deva`），不打算回推上游。**当本节与本文件其余上游规范或 `CLAUDE.local.md` 存在任何冲突时，一律以本节（`CLAUDE.md` / `AGENTS.md`）为准。**
+
+### 核心目标
+
+把 DSH 当作主力日常工作台来用：**既要持续低成本跟进上游高速迭代的新能力（随时可 rebase 最新 `master`），又要保住并打磨个人高频提效定制，同时把每次追上游的合并成本压到最低。**
+
+### 第一性原理定制策略（按耦合度分层）
+
+1. **能外挂就外挂，不侵入上游高频变动核心包**：
+   - 凡是能通过 Cordis 插件、UI Slot（如 `sidebar.footer.action`、`conversation.input.left`、`ctx.contextMenus`）或独立 HTTP/服务端点实现的能力，**统一收口到独立个人插件包 `packages/custom/personal`**（通过 `packages/bundle/web-app/cordis.patch.yml` 挂载）。
+   - 尽量避免侵入 `session-controller`、`workspace-controller`、`SidebarRoot.tsx` 等上游频繁重构的边界文件；涉及必须侵入的视图（如手工会话分组），后端存储/接口外置到 `packages/custom/personal`，前端仅在核心组件保留极薄的调用钩子，核心业务逻辑放独立文件。
+2. **极简配置与稳定点直接就近改**：
+   - 改动只有几行且位置稳定的项（如免鉴权开关、`retry-policy` 重试次数、去内测弹窗、紧凑排版 CSS、低频组件 `TurnNavigator` / `ui-session-status`）直接就近改，不为形式解耦而过度设计；本机地址、端口、账号可直接硬编码。
+3. **彻底卸掉“回上游级别”的维护税**：
+   - **不写** Agent Note、不写 upgrade guide、不维护上游门禁生成的 `docs/`、`README*.md`、`*.i18n.yaml`、`snapshots/`、`apps/web/tests/*.expected.md`、`cordis-*-runner/*-catalog.ts` 和非中英多语言文案（除非类型编译强要求补齐 key）。
+   - 过时测试跟着行为改或删；验证只跑相关定向单测 + 必要 build + 实际打开页面确认，不默认跑全量套件。
+4. **每次 rebase 上游前的默认动作**：
+   - 先核对哪些个人定制已被上游原生实现，已覆盖的直接弃用（如侧边栏宽度持久化）；
+   - 重度定制或大版本升级在新 worktree 验证通过后再切主工作区，避免影响运行中的 `dsh-web`。
+
+---
+
 DeepSeek Harness is an all-plugin Cordis agent harness. Read [docs/architecture.md](docs/architecture.md) before changing `packages/`; follow [docs/AGENTS.md](docs/AGENTS.md) for documentation.
 
 ## Coding standards
