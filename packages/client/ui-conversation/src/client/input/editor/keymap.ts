@@ -304,7 +304,11 @@ export function registerComposerKeymap(editor: LexicalEditor, handlers: Composer
         event.preventDefault()
         return true
       }
-      return false
+      // 无弹层消费 Escape 时主动失焦收起输入框，避免移动端软键盘或展开态卡住
+      event.preventDefault()
+      editor.getRootElement()?.blur()
+      window.getSelection()?.removeAllRanges()
+      return true
     }, COMMAND_PRIORITY_CRITICAL),
     editor.registerCommand(KEY_SPACE_COMMAND, (event) => {
       if (isComposingEvent(event, recentlyComposing)) return false
