@@ -1,0 +1,33 @@
+/* 输入框工具行左侧的刷新标题按钮，视觉对齐权限与计划芯片。 */
+.regenerate {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background-color: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .regenerate:hover:not(:disabled) {
+    background-color: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.regenerate:disabled {
+  cursor: default;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

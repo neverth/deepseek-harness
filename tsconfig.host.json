@@ -460,6 +460,7 @@
     { "path": "./apps/plugin-market-generator" },
     { "path": "./packages/shared-texture/shared-texture/tsconfig.host.json" },
     { "path": "./apps/desktop-host" },
-    { "path": "./apps/desktop/tsconfig.host.json" }
+    { "path": "./apps/desktop/tsconfig.host.json" },
+    { "path": "./packages/custom/personal/tsconfig.host.json" }
   ]
 }

@@ -1,0 +1,48 @@
+/* 侧边栏底部的部署切换条：宽栏三按钮并排，窄栏竖排堆叠。 */
+.deployments {
+  flex: none;
+  display: flex;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  padding-bottom: 4px;
+}
+
+.deployment {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 2px;
+  overflow: hidden;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-button-floating-fill);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .deployment:hover:not([data-current]) {
+    background: var(--dsw-alias-button-floating-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+.deployment[data-current] {
+  background: var(--dsw-alias-button-info-fill);
+  border-color: transparent;
+  color: var(--dsw-alias-label-on-color);
+  cursor: default;
+}
+
+.collapsed {
+  flex-direction: column;
+  width: auto;
+}
+
+.collapsed .deployment {
+  width: 40px;
+  padding: 0;
+}

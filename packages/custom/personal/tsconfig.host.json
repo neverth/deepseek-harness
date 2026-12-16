@@ -1,0 +1,23 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "lib/types",
+    "tsBuildInfoFile": "lib/tsconfig.host.tsbuildinfo"
+  },
+  "include": [
+    "src/index.ts",
+    "src/shared.ts",
+    "src/view-store.ts"
+  ],
+  "references": [
+    { "path": "../../../vendor/cordis" },
+    { "path": "../../util/brand" },
+    { "path": "../../util/values" },
+    { "path": "../../storage/storage-domain" },
+    { "path": "../../host/webserver" },
+    { "path": "../../core/session" },
+    { "path": "../../session/session-title" },
+    { "path": "../../api/session-controller/tsconfig.host.json" }
+  ]
+}
