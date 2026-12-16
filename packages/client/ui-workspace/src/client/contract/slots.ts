@@ -388,6 +388,8 @@ export type WorkspaceBrowserInjected = {
   requestSessionRename: (sessionId: SessionId, currentTitle: string) => void
   /** Tell the user an archived row cannot be opened (a click on it). */
   notifyArchivedNotOpenable: () => void
+  /** Clear the completion reminder the main view already consumed for one Session. */
+  acknowledgeCompletion: (sessionId: SessionId) => void
   /** Rename a Host Workspace (rejects on name conflict; resolves on durability). */
   renameWorkspace: (workspaceId: WorkspaceId, title: string) => Promise<void>
   /** Delete only a Host Workspace registration; directory and Session logs remain. */
@@ -401,6 +403,12 @@ export type WorkspaceBrowserInjected = {
   unarchiveSession: (sessionId: SessionId) => Promise<void>
   /** Adopt a picked host directory as a real Workspace before targeting a Session. */
   createWorkspace: (input: { path: string }) => Promise<WorkspaceView>
+  /** Create a hand-made group under this name. */
+  createCustomGroup: (name: string) => void
+  /** Rename one hand-made group. */
+  renameCustomGroup: (groupId: string, name: string) => void
+  /** Drop one hand-made group; its members return to the ungrouped bucket. */
+  deleteCustomGroup: (groupId: string) => void
 }
 
 /** The browser's declared viewing store handle, shared with the row actions that write view state. */
@@ -539,6 +547,35 @@ export interface SessionIdInjected {
   copySessionId: (sessionId: SessionId) => Promise<void>
 }
 
+/** One hand-made group as a move target: identity, label, and current members. */
+export interface CustomGroupOption {
+  id: string
+  name: string
+  sessionIds: readonly string[]
+}
+
+/** A move the row menu asked for; the picker dialog opens on it. */
+export interface MoveToGroupRequest {
+  sessionId: SessionId
+  displayTitle: string
+}
+
+export interface MoveToGroupInjected {
+  hooks: {
+    customGroups: HostObservable<readonly CustomGroupOption[]>
+  }
+  requestMoveToGroup: (sessionId: SessionId, displayTitle: string) => void
+}
+
+export interface GroupPickerInjected {
+  hooks: {
+    moveRequest: HostObservable<MoveToGroupRequest | null>
+    customGroups: HostObservable<readonly CustomGroupOption[]>
+  }
+  settleMoveToGroup: () => void
+  moveSessionToGroup: (sessionId: SessionId, groupId: string | undefined) => void
+}
+
 /** A Session rename the rename action asked for; the dialog entry opens on it. */
 export interface SessionRenameTarget {
   /** Session to rename. */
@@ -585,6 +622,13 @@ export type SessionRenameDialogProps =
   & PropsLocale<'workspace'>
   & Omit<SessionRenameDialogInjected, 'hooks'>
   & PropsHooks<SessionRenameDialogInjected['hooks']>
+
+/** Props of the group picker dialog entry in `shell.overlay`. */
+export type GroupPickerProps =
+  PropsRuntime<'shell.overlay'>
+  & PropsLocale<'workspace'>
+  & Omit<GroupPickerInjected, 'hooks'>
+  & PropsHooks<GroupPickerInjected['hooks']>
 
 /** Props of the stop-and-archive dialog entry in `shell.overlay`. */
 export type SessionArchiveConfirmProps =

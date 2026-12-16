@@ -13,6 +13,7 @@ import type {
 } from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { TextSearchIndex, type SearchKeys } from '@deepseek-ai/dsh-util-text-search'
+import type {} from '@deepseek-ai/dsh-session-turn-outline/client'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import { workspaceTitleOf } from '@deepseek-ai/dsh-util-workspace-path'
 
@@ -31,6 +32,19 @@ export function owningGroupKey(
 ): string {
   return (workspaces.find(workspace => workspace.sessionIds.includes(sessionId))
     ?.workspaceId as string | undefined) ?? UNGROUPED_KEY
+}
+
+/**
+ * Resolve the hand-made group that owns one Session in custom grouping mode.
+ * @param groups - hand-made groups with their saved membership.
+ * @param sessionId - Session whose browser group is required.
+ * @returns owning hand-made group id, or {@link UNGROUPED_KEY} when none names it.
+ */
+export function owningCustomGroupKey(
+  groups: readonly CustomGroupMembership[],
+  sessionId: SessionId,
+): string {
+  return groups.find(group => group.sessionIds.includes(sessionId))?.id ?? UNGROUPED_KEY
 }
 
 /** Pending interaction kinds with dedicated Workspace-row presentation. */
@@ -71,6 +85,10 @@ export interface SessionNode {
   completed: boolean
   /** Latest unread completion ended with an execution error. */
   failed: boolean
+  /** The main view admitted the completion reminder: it clears only on an explicit acknowledgement. */
+  awaitingAck?: boolean
+  /** Latest user prompt as a projected preview; absent when the Session has none. */
+  preview?: string
   /** In the registry-global pin set: leads its section, reorderable only among pinned rows. */
   pinned: boolean
   /** In the registry-global archive set: shown grayed in place and not openable. */
@@ -85,12 +103,14 @@ export type SessionOrderBy = 'manual' | 'updated'
 
 /** One workspace group section: header row facts + visible top-level session rows. */
 export interface GroupNode {
-  /** Group key: the workspace id or {@link UNGROUPED_KEY}. */
+  /** Group key: the workspace id, a hand-made group id, or {@link UNGROUPED_KEY}. */
   key: string
-  /** Backing Workspace id; absent only for the ungrouped bucket. */
+  /** Backing Workspace id; absent for a hand-made group and for the ungrouped bucket. */
   workspaceId: WorkspaceId | undefined
+  /** Backing hand-made group id; absent unless the section is one the user made. */
+  customGroupId?: string
   cwd: string | undefined
-  /** Workspace creation time (epoch ms); absent only for the ungrouped bucket. */
+  /** Workspace creation time (epoch ms); absent for a hand-made group and the ungrouped bucket. */
   createdAt: number | undefined
   label: string
   /** Total visible sessions in the group. */
@@ -100,6 +120,14 @@ export interface GroupNode {
   containsCurrent: boolean
   /** Visible session rows (empty while the group is folded). */
   sessions: readonly SessionNode[]
+}
+
+/** One hand-made group with the membership the browser holds for it. */
+export interface CustomGroupMembership {
+  id: string
+  name: string
+  /** Member ids in the user's order; ids the list no longer knows are ignored. */
+  sessionIds: readonly SessionId[]
 }
 
 /** One flat search row combining list metadata with an optional content match. */
@@ -116,6 +144,8 @@ export interface SearchResultNode {
   completed: boolean
   /** Latest unread completion ended with an execution error. */
   failed: boolean
+  /** The main view admitted the completion reminder: it clears only on an explicit acknowledgement. */
+  awaitingAck?: boolean
   /** In the registry-global archive set: shown grayed and not openable. */
   archived: boolean
   snippet?: string
@@ -132,6 +162,11 @@ export interface TreeView {
   expandedGroups: readonly string[]
   /** Browser-local order for Sessions without a backing Workspace account. */
   ungroupedOrder?: readonly string[]
+  /**
+   * Row order the sections follow: 'updated' ranks hand-made sections by their
+   * newest Session, anything else keeps the caller's section order.
+   */
+  orderBy?: SessionOrderBy
 }
 
 interface Group {
@@ -307,6 +342,20 @@ function sessionTitle(session: SessionSummary): string {
   return session.blank ? '' : (session.title?.trim() ?? '')
 }
 
+/**
+ * Rank one hand-made section in the Last-updated order: its newest non-blank
+ * member. The provisional blank row states no recency, and a section without
+ * any ranked member leads so a freshly made group stays where its creation put it.
+ */
+function latestMemberTime(members: readonly SessionSummary[]): number {
+  let latest: number | undefined
+  for (const member of members) {
+    if (member.blank) continue
+    if (latest === undefined || member.updatedAt > latest) latest = member.updatedAt
+  }
+  return latest ?? Number.POSITIVE_INFINITY
+}
+
 /** Build one group without projecting session lineage into presentation. */
 function buildGroup(
   key: string,
@@ -398,6 +447,23 @@ function visiblePendingKind(kind: string | undefined): SessionPendingInteraction
   }
 }
 
+/**
+ * Latest projected user prompt of one Session, or undefined when none is
+ * projected yet.
+ *
+ * The list snapshot already carries every registered projection for sessions
+ * that were never opened, so a row reads them without a per-session refresh.
+ */
+function latestPrompt(list: SessionListState, sessionId: SessionId): string | undefined {
+  const outline = list.projectionsBySession[sessionId]?.values.turnOutline
+  if (outline === undefined) return undefined
+  for (let index = outline.length - 1; index >= 0; index -= 1) {
+    const prompt = outline[index]?.prompt.trim() ?? ''
+    if (prompt !== '') return prompt
+  }
+  return undefined
+}
+
 function runningChildCount(list: SessionListState, parentId: SessionId, statuses: SessionStatuses): number {
   return list.projectionsBySession[parentId]?.values.subagentCatalog?.reduce(
     (count, child) => count + ((statuses.get(child.id)?.running ?? list.byId[child.id]?.running) === true ? 1 : 0),
@@ -416,6 +482,7 @@ function sessionNode(
   const pendingInteraction = visiblePendingKind(status?.pendingInteraction?.kind)
   // Rows show the checkout the Session works in; grouping stays with the header's original project.
   const root = selectSessionDirectory(list, s.id)
+  const preview = latestPrompt(list, s.id)
   return {
     id: s.id,
     title: sessionTitle(s),
@@ -424,10 +491,12 @@ function sessionNode(
     runningSubagentCount: runningChildCount(list, s.id, statuses),
     completed: status?.completionUnread === true,
     failed: status?.completionFailed === true,
+    awaitingAck: status?.completionPendingAck === true,
     pinned: !archived.has(s.id) && pinned.has(s.id),
     archived: archived.has(s.id),
     updatedAt: s.updatedAt,
     ...(root === undefined || root === '' ? {} : { cwd: root }),
+    ...(preview === undefined ? {} : { preview }),
     ...(pendingInteraction === undefined ? {} : { pendingInteraction }),
   }
 }
@@ -481,6 +550,103 @@ export function deriveGroups(
     })
   }
   return groups
+}
+
+/**
+ * Derive the hand-made group sections: one section per group the user made,
+ * then an ungrouped bucket holding every Session no group accounts for.
+ *
+ * Membership is the browser's own saved list, so a Session the groups do not
+ * name falls to the bucket whether or not a Workspace knows it. Section order
+ * is the caller's group order under Manual, and under Last-updated it is the
+ * sections' newest ranked member with the ungrouped bucket ranked among them;
+ * member order is the saved member order, with pinned rows leading. Everything
+ * else matches {@link deriveGroups}.
+ * @param list - sessions list snapshot.
+ * @param groups - hand-made groups with their saved membership, in display order.
+ * @param rowState - registry-global pin and archive sets plus the archived filter.
+ * @param statuses - unified UI status by Session.
+ * @param view - local expansion array and the bucket's saved order.
+ * @returns group sections in render order.
+ */
+export function deriveCustomGroups(
+  list: SessionListState,
+  groups: readonly CustomGroupMembership[],
+  rowState: SessionRowState,
+  statuses: SessionStatuses,
+  view: TreeView,
+): GroupNode[] {
+  const archived = new Set(rowState.archivedSessionIds)
+  const pinned = new Set(rowState.pinnedSessionIds)
+  const expandedGroups = new Set(view.expandedGroups)
+  const current = currentRowSessionId(list)
+  const currentGroup = current === undefined
+    ? undefined
+    : groups.find(group => group.sessionIds.includes(current))?.id ?? UNGROUPED_KEY
+  const sections: { node: GroupNode; latest: number }[] = []
+  // Membership is accounted for before visibility: a Session the archived
+  // filter hides still belongs to its group rather than to the bucket.
+  const accounted = new Set<SessionId>()
+  const membersOf = (sessionIds: readonly SessionId[]): SessionSummary[] => {
+    const members: SessionSummary[] = []
+    for (const id of sessionIds) {
+      const summary = list.byId[id]
+      if (summary === undefined || accounted.has(id)) continue
+      accounted.add(id)
+      if (sessionVisible(summary, current, archived, rowState.archivedFilter)) members.push(summary)
+    }
+    return members
+  }
+  const section = (
+    key: string,
+    customGroupId: string | undefined,
+    label: string,
+    members: readonly SessionSummary[],
+  ): void => {
+    const isExpanded = expandedGroups.has(key)
+    sections.push({
+      node: {
+        key,
+        workspaceId: undefined,
+        ...(customGroupId === undefined ? {} : { customGroupId }),
+        cwd: undefined,
+        createdAt: undefined,
+        label,
+        sessionCount: members.length,
+        expanded: isExpanded,
+        containsCurrent: key === currentGroup,
+        sessions: isExpanded
+          ? sectionMembers(members, pinned, archived)
+            .map(session => sessionNode(session, list, statuses, pinned, archived))
+          : [],
+      },
+      latest: latestMemberTime(members),
+    })
+  }
+  for (const group of groups) {
+    const members = membersOf(group.sessionIds)
+    // The archived-only view lists archives, not the group inventory, so a
+    // group without archived Sessions contributes no section — the same rule
+    // the Workspace grouping applies to a Workspace.
+    if (rowState.archivedFilter === 'only' && members.length === 0) continue
+    section(group.id, group.id, group.name, members)
+  }
+  const stray = membersOf(list.ids)
+  if (stray.length > 0) {
+    const ordered = view.ungroupedOrder === undefined
+      ? orderByRecency(stray.map(summary => summary.id), list.byId)
+      : reconcileManualOrder(stray.map(summary => summary.id), view.ungroupedOrder, list.byId, rowState)
+    const byId = new Map(stray.map(summary => [summary.id, summary]))
+    section(UNGROUPED_KEY, undefined, '', ordered.flatMap((id) => {
+      const summary = byId.get(id)
+      return summary === undefined ? [] : [summary]
+    }))
+  }
+  // Last-updated ranks the sections themselves, the ungrouped bucket among
+  // them; the saved hand-made order stays the tie-break because the sort is stable.
+  return view.orderBy === 'updated'
+    ? [...sections].sort((a, b) => b.latest - a.latest).map(entry => entry.node)
+    : sections.map(entry => entry.node)
 }
 
 /**
@@ -648,6 +814,7 @@ export function deriveSearchResults(
           : { pendingInteraction }),
         completed: status?.completionUnread === true,
         failed: status?.completionFailed === true,
+        awaitingAck: status?.completionPendingAck === true,
         archived: archived.has(summary.id),
         ...match === undefined ? {} : { snippet: match.snippet },
       }
