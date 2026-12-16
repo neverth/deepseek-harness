@@ -15,6 +15,7 @@
     { "path": "../../core/session" },
     { "path": "../../client/locale/tsconfig.client.json" },
     { "path": "../../client/ui-slots" },
+    { "path": "../../client/ui-renderer" },
     { "path": "../../client/ui-primitives" },
     { "path": "../../client/ui-sidebar" },
     { "path": "../../client/ui-conversation/tsconfig.client.json" }

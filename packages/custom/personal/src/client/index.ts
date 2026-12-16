@@ -8,6 +8,7 @@
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
+import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
@@ -44,19 +45,19 @@ async function requestRefreshTitle(sessionId: SessionId): Promise<boolean> {
 
 export function apply(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(NS, { en, zh }), 'personal: locale dictionaries')
-  const t = ctx.locale.bind(NS) as (key: PersonalLocaleKey, params?: Record<string, string | number>) => string
 
   ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
     name: 'sidebar.footer.action',
     id: 'personal-deployment-switch',
     order: -10,
-    inject: () => ({ t }),
+    locale: NS,
   }, DeploymentSwitch))
 
   ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
     name: 'conversation.input.left',
     id: 'personal-refresh-title',
     order: 10,
-    inject: () => ({ refreshTitle: requestRefreshTitle, t }),
+    locale: NS,
+    inject: () => ({ refreshTitle: requestRefreshTitle }),
   }, RefreshTitle))
 }
