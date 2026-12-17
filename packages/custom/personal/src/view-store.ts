@@ -14,6 +14,7 @@ export const MAX_VIEW_SNAPSHOTS = 20
 const customGroup = z.object({
   id: z.string().min(1),
   name: z.string(),
+  creator: z.string().min(1).max(64).optional(),
 }).strict()
 
 const viewDocumentSchema = z.object({

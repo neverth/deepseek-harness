@@ -52,8 +52,11 @@
     - id: typert-gateway
       name: '@deepseek-ai/dsh-api-gateway'
       config:
-        # 手机经 SSH 隧道与移动网络访问时抖动较大，放宽心跳间隔避免频繁断连重载
+        # 保持 15s Ping 间隔持续穿透 TLB/NAT/代理的空闲超时（常见 60s），
+        # 同时允许连续丢 12 个心跳（约 3 分钟）才主动断开，容忍平板/手机短暂切后台、
+        # 锁屏或 VPN 抖动，避免频繁触发重连。
         websocketHeartbeatIntervalMs: 15000
+        websocketMaxMissedHeartbeats: 12
 
     # Method-level access control for non-owner Peers; the Gateway requires it,
     # and its Client half publishes the standard access Hooks.

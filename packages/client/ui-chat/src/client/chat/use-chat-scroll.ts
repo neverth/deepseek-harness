@@ -1,5 +1,6 @@
 /** Composes viewport operations, reading policy, and history navigation for Chat. */
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import type { SessionSeq } from '@deepseek-ai/dsh-session/types'
 import type { TranscriptViewMode } from '../../chat-settings.ts'
 import type { ChatSnapshot } from '../contract/snapshot.ts'
 import type { ChatViewSlotProps } from '../contract/slots.ts'
@@ -24,6 +25,10 @@ export interface ChatScrollInput extends ChatNavigationInput {
   /** A changed work-details preference resets fold reservations after the layout settles. */
   readonly transcriptView: TranscriptViewMode
   readonly loadedTurns: ReturnType<ChatSnapshot['navigation']['items']>
+  /** Optional one-shot deep-link event seq consumed when the Chat first opens. */
+  readonly initialSeq?: SessionSeq | null | undefined
+  /** Notified whenever the settled reading position commits outside an active jump. */
+  readonly onCommittedAnchor?: ((sample: { readonly followingTail: boolean; readonly anchorKey: string | null }) => void) | undefined
 }
 
 interface ChatScrollState extends ChatReadingState {
@@ -51,15 +56,16 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
   const {
     isOpen, order, firstSeq, lastKey, lastIsUser, steeringId, submissionId, submissionSteers, running,
     deferCompletedTurns, loadedTurns, chatScroll, hasMore, loadingOlder, historyLoadStatus,
-    loadOlder, consumeOlder, loadThrough, transcriptView,
+    loadOlder, consumeOlder, loadThrough, resolveSeqAnchor, transcriptView, initialSeq, onCommittedAnchor,
   } = input
   const { viewport, listRef, columnRef } = useChatViewport()
   const [historyInputHeld, setHistoryInputHeld] = useState(false)
   const { reading, state } = useChatReading(viewport, chatScroll, loadedTurns.at(-1)?.turn ?? null)
   const navigationInput = useMemo(() => ({
-    firstSeq, loadingOlder, hasMore, historyLoadStatus, isOpen, loadOlder, consumeOlder, loadThrough,
-  }), [firstSeq, loadingOlder, hasMore, historyLoadStatus, isOpen, loadOlder, consumeOlder, loadThrough])
+    firstSeq, loadingOlder, hasMore, historyLoadStatus, isOpen, loadOlder, consumeOlder, loadThrough, resolveSeqAnchor,
+  }), [firstSeq, loadingOlder, hasMore, historyLoadStatus, isOpen, loadOlder, consumeOlder, loadThrough, resolveSeqAnchor])
   const { navigation, busyTurn, historyPending, historyProcessing } = useChatNavigation(viewport, reading, navigationInput)
+  const initialSeqConsumed = useRef(false)
   const content = useRef<{ input: ChatScrollInput; applied: ChatScrollInput | null; opened: boolean }>({
     input, applied: null, opened: false,
   })
@@ -81,6 +87,12 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     if (current.isOpen && !content.current.opened) {
       content.current.opened = true
       navigation.reset()
+      if (!initialSeqConsumed.current && current.initialSeq !== undefined && current.initialSeq !== null
+        && current.chatScroll.read() === null) {
+        initialSeqConsumed.current = true
+        navigation.navigateToSeq(current.initialSeq)
+        return
+      }
       reading.restore()
       return
     }
@@ -141,9 +153,17 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       processContent()
       navigation.requestHistoryCheck()
     })
+    const disconnectCommitted = reading.connectCommitted(({ followingTail, position }) => {
+      if (navigation.jumping) return
+      content.current.input.onCommittedAnchor?.({
+        followingTail,
+        anchorKey: position?.anchorKey ?? null,
+      })
+    })
     return () => {
       disconnectViewport()
       disconnectReading()
+      disconnectCommitted()
       content.current.opened = false
       content.current.applied = null
     }
@@ -153,7 +173,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     const previous = content.current.input
     content.current.input = {
       order, lastKey, lastIsUser, steeringId, submissionId, submissionSteers, running, loadedTurns,
-      chatScroll, deferCompletedTurns, transcriptView, ...navigationInput,
+      chatScroll, deferCompletedTurns, transcriptView, initialSeq, onCommittedAnchor, ...navigationInput,
     }
     if (!deferCompletedTurns) {
       cancelPendingFollow()
@@ -175,7 +195,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
   }, [
     viewport, reading, processContent, navigationInput, isOpen, order, lastKey, lastIsUser,
     steeringId, submissionId, submissionSteers, running, loadedTurns, chatScroll, deferCompletedTurns, transcriptView,
-    cancelPendingFollow,
+    initialSeq, onCommittedAnchor, cancelPendingFollow,
   ])
 
   const previousView = useRef(transcriptView)

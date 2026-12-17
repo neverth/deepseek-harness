@@ -15,10 +15,19 @@ export interface ChatNavigationInput extends Pick<ChatViewSlotProps, 'loadOlder'
   readonly loadingOlder: boolean
   readonly historyLoadStatus: SessionSnapshot['historyLoadStatus']
   readonly isOpen: boolean
+  /** Resolve a target SessionSeq to the nearest loaded anchor key at or after it. */
+  readonly resolveSeqAnchor?: ((seq: SessionSeq) => string | null) | undefined
 }
 
-interface TurnJump {
+type NavigationJump = {
+  readonly kind: 'turn'
   readonly turn: number
+  readonly seq: SessionSeq
+  phase: 'loading' | 'settled'
+  landing: 'pending' | 'landed' | 'interrupted'
+  repageHead: ChatNavigationInput['firstSeq']
+} | {
+  readonly kind: 'seq'
   readonly seq: SessionSeq
   phase: 'loading' | 'settled'
   landing: 'pending' | 'landed' | 'interrupted'
@@ -29,7 +38,7 @@ type HistoryIntent = 'none' | 'auto' | 'manual'
 
 /** Owns one replaceable turn jump and the anchor retained while history loads. */
 export class ChatNavigation {
-  private jump: TurnJump | null = null
+  private jump: NavigationJump | null = null
   private settleFrame: number | null = null
   private historyFrame: number | null = null
   private historyIntent: HistoryIntent = 'none'
@@ -56,6 +65,11 @@ export class ChatNavigation {
   /** Cancel navigation when opening a Chat view. */
   reset(): void {
     this.cancel()
+  }
+
+  /** Whether an explicit turn or deep-link seq jump is currently paging or settling. */
+  get jumping(): boolean {
+    return this.jump !== null
   }
 
   /** Cancel local callbacks; late history completions cannot revive a task. */
@@ -101,7 +115,8 @@ export class ChatNavigation {
     this.cancel()
     this.viewport.beginPreserving()
     this.reading.pauseFollowing()
-    const jump: TurnJump = {
+    const jump: NavigationJump = {
+      kind: 'turn',
       turn: item.turn,
       seq: item.anchor.seq,
       phase: 'loading',
@@ -110,6 +125,37 @@ export class ChatNavigation {
     }
     this.jump = jump
     this.onBusyTurn(jump.turn)
+    this.request(jump)
+  }
+
+  /**
+   * Jump to one event sequence anchor (for example from a `?seq=` deep link),
+   * paging older history via `loadThrough` when the target precedes the loaded head.
+   * @param seq - target Session event seq to reveal.
+   */
+  readonly navigateToSeq = (seq: SessionSeq): void => {
+    this.cancel()
+    const covered = this.input.firstSeq !== null && this.input.firstSeq <= seq
+    if (covered || !this.input.hasMore) {
+      const key = this.input.resolveSeqAnchor?.(seq) ?? null
+      const landing = key === null ? null : this.viewport.scrollToAnchorKey(key)
+      if (landing !== null) {
+        this.reading.acceptNavigation(landing)
+        if (this.input.loadingOlder) this.viewport.beginPreserving(landing.position)
+        return
+      }
+      if (!this.input.hasMore) return
+    }
+    this.viewport.beginPreserving()
+    this.reading.pauseFollowing()
+    const jump: NavigationJump = {
+      kind: 'seq',
+      seq,
+      phase: 'loading',
+      landing: 'pending',
+      repageHead: null,
+    }
+    this.jump = jump
     this.request(jump)
   }
 
@@ -246,7 +292,12 @@ export class ChatNavigation {
       this.request(jump)
       return
     }
-    const fallback = this.viewport.scrollToTurnAtOrAfter(jump.turn)
+    const fallback = jump.kind === 'turn'
+      ? this.viewport.scrollToTurnAtOrAfter(jump.turn)
+      : (() => {
+        const key = this.input.resolveSeqAnchor?.(jump.seq) ?? null
+        return key === null ? null : this.viewport.scrollToAnchorKey(key)
+      })()
     this.cancel()
     if (fallback !== null) this.reading.acceptNavigation(fallback)
   }
@@ -258,7 +309,13 @@ export class ChatNavigation {
       if (settle) { this.cancel(); return true }
       return false
     }
-    const landing = this.viewport.scrollToTurn(jump.turn)
+    const landing = jump.kind === 'turn'
+      ? this.viewport.scrollToTurn(jump.turn)
+      : (() => {
+        if (!settle && this.input.firstSeq !== null && this.input.firstSeq > jump.seq && this.input.hasMore) return null
+        const key = this.input.resolveSeqAnchor?.(jump.seq) ?? null
+        return key === null ? null : this.viewport.scrollToAnchorKey(key)
+      })()
     if (landing === null) return false
     this.reading.acceptNavigation(landing)
     if (settle) this.cancel()
@@ -269,7 +326,7 @@ export class ChatNavigation {
     return true
   }
 
-  private request(jump: TurnJump): void {
+  private request(jump: NavigationJump): void {
     jump.phase = 'loading'
     const settled = (): void => {
       if (this.jump !== jump) return

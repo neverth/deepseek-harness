@@ -5,7 +5,13 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SyncedConfig } from '@deepseek-ai/dsh-client-config/types'
 import type { ConversationConfig } from '../types.ts'
 import type { ISessions, SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
-import { IconPaperclipOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import {
+  createModelLaunchActorSource,
+  IconPaperclipOutlineRegular,
+  isTrustedActorOrigin,
+  NO_WORKSPACE_LAUNCH,
+  type WorkspaceLaunch,
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { createSnapshotStore, type BoundActions } from '@deepseek-ai/dsh-client-store'
 import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -33,6 +39,7 @@ import { formatFileMention } from '@deepseek-ai/dsh-file-reference/grammar'
 import { workspaceTitleOf } from '@deepseek-ai/dsh-util-workspace-path'
 import { ConversationController, UnsupportedImageMediaTypeError, isImageMediaType } from './service.ts'
 import type { IConversation } from './service.ts'
+import { TurnNotifier, TurnRunningEdges, type TurnNoticePermission } from './notifications.ts'
 import { ComposerBlockRegistry } from './input/blocks.ts'
 import type { ComposerBlock } from './contract/composer-blocks.ts'
 import { InputHub } from './input/hub.ts'
@@ -45,6 +52,7 @@ import { ConversationRoot } from './skeleton/ConversationRoot.tsx'
 import { ConversationContent } from './skeleton/ConversationContent.tsx'
 import { ConversationPanel } from './skeleton/ConversationPanel.tsx'
 import { ConversationHeader } from './skeleton/ConversationHeader.tsx'
+import { ActorIdentityControl, type ActorIdentityInjected } from './skeleton/ActorIdentityControl.tsx'
 import { ConversationSession, ConversationSessionHeader } from './skeleton/ConversationSession.tsx'
 import { InputBar } from './skeleton/InputBar.tsx'
 import { todoDockEntry } from './skeleton/TodoPanel.tsx'
@@ -76,6 +84,14 @@ export const inject = [
 // hook order unchanged across current-Session transitions.
 const ABSENT_NOTICES = {
   getSnapshot: (): InputNotice | null => null,
+  subscribe: () => () => {},
+}
+const FALLBACK_LAUNCH = {
+  getSnapshot: (): WorkspaceLaunch => NO_WORKSPACE_LAUNCH,
+  subscribe: () => () => {},
+}
+const FALLBACK_LAUNCH_GROUP = {
+  getSnapshot: (): null => null,
   subscribe: () => () => {},
 }
 const ABSENT_BLOCK = {
@@ -113,6 +129,9 @@ function hostPathBridge(): HostPathBridge | undefined {
 }
 
 interface WorkspaceNavigation {
+  readonly launchState?: ConversationInjected['hooks']['launch']
+  readonly launchGroupState?: ConversationInjected['hooks']['launchGroup']
+  startSession?: (workspaceId?: undefined, options?: { readonly newGroup?: boolean }) => void
   openSession(sessionId: SessionId): void
   openWorkspace(
     workspaceId: Parameters<ConversationShellInjected['openWorkspace']>[0],
@@ -341,6 +360,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
     name: 'main.conversation',
     children: {
       'conversation.header': { kind: 'single', scope: 'session-maybe' },
+      'conversation.left-rail': { kind: 'single', scope: 'session-maybe' },
     },
   }, ConversationRoot)
 
@@ -374,8 +394,21 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
     },
     inject: (sessionId: SessionId | undefined): ConversationInjected => ({
       hooks: {
+        launch: workspaceNavigation.launchState ?? FALLBACK_LAUNCH,
+        launchGroup: workspaceNavigation.launchGroupState ?? FALLBACK_LAUNCH_GROUP,
         composerBlock: sessionId === undefined ? ABSENT_BLOCK : composerBlocks.storeFor(sessionId),
         workspaceMark,
+      },
+      startFreshSession: () => {
+        workspaceNavigation.startSession?.(undefined, { newGroup: true })
+      },
+      prefillPrompt: (text) => {
+        if (sessionId === undefined) return
+        const shell = inputHub.shell(sessionId)
+        // A submission in flight owns the draft until it settles.
+        if (shell.snapshot.phase !== 'plain') return
+        shell.setDraft(text)
+        shell.focus()
       },
       moveDraft: (nextId) => {
         if (sessionId !== undefined && nextId !== sessionId) {
@@ -453,13 +486,31 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
     },
   }, ConversationSession)
 
+  const actorSource = createModelLaunchActorSource()
+  ctx.effect(() => () => { actorSource.dispose() }, 'conversation.actorSource')
+
   const registerHeader = () => slots.register({
     name: 'conversation.header',
     children: {
       'conversation.header.leading': { kind: 'single', scope: 'root' },
+      'conversation.header.trailing': { kind: 'list', scope: 'root' },
       'conversation.session.header': { kind: 'single', scope: 'session' },
     },
   }, ConversationHeader)
+
+  const registerHeaderActor = () => slots.register({
+    name: 'conversation.header.trailing',
+    id: 'modellaunch-actor',
+    order: 100,
+    locale: NS,
+    inject: (): ActorIdentityInjected => ({
+      hooks: {
+        launch: workspaceNavigation.launchState ?? FALLBACK_LAUNCH,
+        actor: actorSource,
+      },
+      setActor: (value) => { actorSource.set(value) },
+    }),
+  }, ActorIdentityControl)
 
   const registerSessionHeader = () => slots.register({
     name: 'conversation.session.header',
@@ -602,6 +653,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
     yield registerConversationContent()
     yield registerConversationSession()
     yield registerHeader()
+    yield registerHeaderActor()
     yield registerSessionHeader()
     yield registerComposerBar()
   })
@@ -610,7 +662,102 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
     input: inputHub,
     blocks: composerBlocks,
     maxConcurrentFileUploads: fileUploadLimit,
+    readSender: () => workspaceNavigation.launchState?.getSnapshot().template === 'modellaunch'
+      ? actorSource.getSnapshot()
+      : undefined,
   })
   ctx.plugin(todoDockEntry)
   ctx.plugin(queueDockEntry)
+
+  // Desktop notifications for finished Turns. Cross-origin iframes are denied
+  // the Notification API by Chromium regardless of `allow`, so an embedded
+  // page delegates display to its top-level host (MLT) over postMessage; a
+  // top-level HTTPS page shows the Notification directly.
+  const embedded = typeof window !== 'undefined' && window.self !== window.top
+  const noticePermission = (): TurnNoticePermission => {
+    if (embedded) return 'granted'
+    if (typeof window === 'undefined' || !window.isSecureContext) return 'unsupported'
+    if (typeof Notification === 'undefined') return 'unsupported'
+    return Notification.permission
+  }
+  const turnNotifier = new TurnNotifier({
+    permission: noticePermission,
+    show: (notice, onActivate) => {
+      if (embedded) {
+        try {
+          window.parent.postMessage({
+            type: 'dsh:turn-finished',
+            sessionId: notice.sessionId,
+            title: notice.title,
+            body: notice.body,
+          }, '*')
+        } catch (_error: unknown) {
+          // Parent frame may be unreachable; keep the turn completion quiet.
+        }
+        return
+      }
+      const shown = new Notification(notice.title, { body: notice.body, tag: notice.sessionId })
+      shown.addEventListener('click', () => {
+        window.focus()
+        onActivate()
+        shown.close()
+      })
+    },
+  }, facts => ({
+    title: t('notify.turn.title', { session: facts.title ?? t('notify.turn.untitled') }),
+    body: facts.initiator === undefined
+      ? t('notify.turn.body')
+      : t('notify.turn.body.by', { actor: facts.initiator }),
+  }))
+  ctx.effect(() => {
+    const edges = new TurnRunningEdges()
+    const notifyFinished = (): void => {
+      const list = sessions.list.getSnapshot()
+      if (list.phase !== 'ready') return
+      const present = new Set<string>(list.ids)
+      const focused = typeof document !== 'undefined' && document.visibilityState === 'visible' && document.hasFocus()
+      for (const id of list.ids) {
+        const summary = list.byId[id]
+        if (summary === undefined || !edges.observe(id, summary.running)) continue
+        // A New Session has no completed Turn to report.
+        if (summary.blank) continue
+        turnNotifier.notify({
+          sessionId: id,
+          title: summary.title,
+          initiator: summary.projectionValues?.sessionInitiator ?? undefined,
+          viewer: actorSource.getSnapshot(),
+          watching: focused && (summary.retainedBy.mainView ?? 0) > 0,
+        }, () => { workspaceNavigation.openSession(id) })
+      }
+      edges.retain(present)
+    }
+    notifyFinished()
+    return sessions.list.subscribe(notifyFinished)
+  }, 'ui-conversation: turn notifications')
+  // Let the top-level host (MLT) focus the notified Session when clicked.
+  ctx.effect(() => {
+    if (!embedded || typeof window === 'undefined') return () => {}
+    const onMessage = (event: MessageEvent): void => {
+      if (!isTrustedActorOrigin(event.origin)) return
+      const data = event.data as { readonly type?: unknown; readonly sessionId?: unknown } | null
+      if (typeof data !== 'object' || data === null || data.type !== 'mlt:open-session') return
+      if (typeof data.sessionId !== 'string' || data.sessionId === '') return
+      workspaceNavigation.openSession(data.sessionId as SessionId)
+    }
+    window.addEventListener('message', onMessage)
+    return () => { window.removeEventListener('message', onMessage) }
+  }, 'ui-conversation: notification activation')
+  // Browsers require a gesture before asking on top-level pages; embedded
+  // pages leave permission requests to their top-level host.
+  ctx.effect(() => {
+    if (embedded || typeof window === 'undefined' || noticePermission() !== 'default') return () => {}
+    const ask = (): void => {
+      window.removeEventListener('pointerdown', ask, true)
+      void Notification.requestPermission().catch(() => {
+        // A refused prompt leaves the page functional; the next load asks again.
+      })
+    }
+    window.addEventListener('pointerdown', ask, true)
+    return () => { window.removeEventListener('pointerdown', ask, true) }
+  }, 'ui-conversation: notification permission')
 }

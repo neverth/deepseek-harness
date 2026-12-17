@@ -58,7 +58,7 @@ export function createWorkspaceShortcutControls(): WorkspaceShortcutControls {
  */
 export function installWorkspaceShortcuts(
   ctx: Context,
-  navigation: Pick<UiWorkspace, 'startSession' | 'forkSession'>,
+  navigation: Pick<UiWorkspace, 'startSession' | 'forkSession'> & Partial<Pick<UiWorkspace, 'launch'>>,
   controls: ReturnType<typeof createWorkspaceShortcutControls>,
   archiveSession: (sessionId: SessionId) => void,
   reportForkFailure: (reason: 'unavailable' | 'failed') => void,
@@ -81,7 +81,13 @@ export function installWorkspaceShortcuts(
     }), `ui-workspace: ${id}`)
   }
   register('session.new', () => t('session.new'), ['new session', 'new chat'], 'KeyN', ['primary'], ['primary', 'alt'],
-    () => ({ status: 'handled', run: () => { navigation.startSession() } }))
+    () => ({
+      status: 'handled',
+      run: () => {
+        if (navigation.launch?.template === 'modellaunch') navigation.startSession(undefined, { newGroup: true })
+        else navigation.startSession()
+      },
+    }))
   register('session.search', () => t('search.sessions.aria'), ['search sessions'], 'KeyK', ['primary'], ['primary', 'alt'],
     () => ({ status: 'handled', run: controls.search }))
   register('workspace.add', () => t('workspace.add'), ['add workspace', 'open folder'], 'KeyO', ['primary'], ['primary', 'alt'],

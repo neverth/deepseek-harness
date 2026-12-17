@@ -20,6 +20,7 @@ import {
   type ApiSessionCreateRequest,
 } from '../src/agent.ts'
 import { SessionCommandController } from '../src/commands.ts'
+import { ForkActorsStore } from '../src/fork-actors.ts'
 import { createServiceBackedSession, installSessionReadTestServices, testSessionPersistence } from './test-remote.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
 
@@ -326,6 +327,65 @@ describe('Session fork failures', () => {
     const data = create.mock.calls[0]?.[0]
     if (data === undefined) throw new Error('Agent creation was not attempted')
     expect(data.header.agentPreset).toBe('minimal')
+    await ctx.fiber.dispose()
+  })
+
+  it('inherits the source custom group on ordinary forks without adding side forks', async () => {
+    const ctx = await baseContext()
+    ctx.provide('workspaceRegistry', { list: () => [] } as never)
+    const source = completedSession(ctx, 'grouped-source', '/workspace')
+    const addSession = vi.fn(() => Promise.resolve({
+      id: 'custom:49', name: '模型上线测试', sessionIds: [source.id],
+    }))
+    ctx.provide('agentGroups', {
+      groupOf: (id: SessionId) => (id === source.id ? { id: 'custom:49', name: '模型上线测试', sessionIds: [source.id] } : undefined),
+      addSession,
+    } as never)
+    vi.spyOn(ctx.agents, 'create').mockImplementation(
+      (options: CreateAgentOptions) => Promise.resolve(resolvedHandle(ctx, options.sessionId)),
+    )
+    const controller = new SessionCommandController(ctx, controllerAgents(ctx), '/default')
+
+    const forked = await controller.fork({ sessionId: source.id })
+    expect(addSession).toHaveBeenCalledExactlyOnceWith('custom:49', forked.sessionId)
+
+    addSession.mockClear()
+    await controller.fork({ sessionId: source.id, origin: 'side' })
+    expect(addSession).not.toHaveBeenCalled()
+
+    addSession.mockRejectedValueOnce(new Error('group deleted concurrently'))
+    await expect(controller.fork({ sessionId: source.id })).resolves.toMatchObject({
+      sessionId: expect.stringMatching(/^session-/),
+    })
+    await ctx.fiber.dispose()
+  })
+
+  it('records the fork operator before agent creation and cleans it up on creation failure', async () => {
+    const ctx = await baseContext()
+    ctx.provide('workspaceRegistry', { list: () => [] } as never)
+    const source = completedSession(ctx, 'actor-source', '/workspace')
+    const forkActors = new ForkActorsStore(ctx)
+    await forkActors.initialize()
+    let actorSeenDuringCreate: string | undefined
+    const create = vi.spyOn(ctx.agents, 'create').mockImplementation((options: CreateAgentOptions) => {
+      actorSeenDuringCreate = forkActors.get(options.sessionId)
+      return Promise.resolve(resolvedHandle(ctx, options.sessionId))
+    })
+    const controller = new SessionCommandController(ctx, controllerAgents(ctx), '/default', forkActors)
+
+    const forked = await controller.fork({ sessionId: source.id }, 'theyueli')
+    expect(actorSeenDuringCreate).toBe('theyueli')
+    expect(forkActors.get(forked.sessionId)).toBe('theyueli')
+
+    let failedChildId: SessionId | undefined
+    create.mockImplementationOnce((options: CreateAgentOptions) => {
+      failedChildId = options.sessionId
+      expect(forkActors.get(options.sessionId)).toBe('theyueli')
+      return Promise.reject(new Error('disk full'))
+    })
+    await expect(controller.fork({ sessionId: source.id }, 'theyueli')).rejects.toThrow(/failed to fork/)
+    expect(failedChildId).toBeDefined()
+    expect(forkActors.get(failedChildId!)).toBeUndefined()
     await ctx.fiber.dispose()
   })
 })

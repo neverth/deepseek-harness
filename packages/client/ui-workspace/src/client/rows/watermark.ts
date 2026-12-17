@@ -12,19 +12,28 @@ const SESSION_WATERMARK_AUTO_MAX = 50
  * completion reminder that still needs the user: the row limit never hides one.
  * @param sessions - ordered rows inside one section.
  * @param watermark - current non-blank row ceiling for the section.
- * @returns the visible rows and how many remain hidden.
+ * @param runningOnly - when true, ignore completion/ack reminders when overflowing.
+ * @returns the visible rows and how many ordinary rows remain hidden.
  */
-export function watermarkRows(sessions: readonly SessionNode[], watermark: number): {
+export function watermarkRows(sessions: readonly SessionNode[], watermark: number, runningOnly = false): {
   rows: readonly SessionNode[]
   hiddenCount: number
 } {
   let count = 0
+  let rootVisible = false
+  let hiddenCount = 0
   const rows = sessions.filter((session) => {
-    if (session.blank) return true
+    if ((session.depth ?? 0) > 0) return rootVisible
+    if (session.blank) {
+      rootVisible = true
+      return true
+    }
     count += 1
-    return count <= watermark || session.completed || session.awaitingAck
+    rootVisible = count <= watermark || (!runningOnly && (session.completed || session.awaitingAck === true))
+    if (!rootVisible) hiddenCount += 1
+    return rootVisible
   })
-  return { rows, hiddenCount: sessions.length - rows.length }
+  return { rows, hiddenCount }
 }
 
 /**
@@ -33,21 +42,26 @@ export function watermarkRows(sessions: readonly SessionNode[], watermark: numbe
  * @param sessions - ordered rows inside one section.
  * @param current - currently selected Session id, if any.
  * @param revealSessionId - Session id revealed from search, if any.
+ * @param runningOnly - when true, only activity and current selection raise the watermark.
  * @returns the minimum required non-blank watermark.
  */
 export function requiredWatermark(
   sessions: readonly SessionNode[],
   current: SessionId | undefined,
   revealSessionId: SessionId | undefined,
+  runningOnly = false,
 ): number {
   let index = 0
   let required = 0
   for (const session of sessions) {
+    // Nested subagent children travel with their parent; only ordinary
+    // Sessions consume watermark slots and raise it.
+    if ((session.depth ?? 0) > 0) continue
     if (session.blank) continue
     index += 1
     const attention = index <= SESSION_WATERMARK_AUTO_MAX && (
-      session.running || session.runningSubagentCount > 0 || session.pendingInteraction !== undefined
-      || session.completed || session.awaitingAck || session.id === current
+      session.running || session.runningSubagentCount > 0 || session.id === current
+      || (!runningOnly && (session.pendingInteraction !== undefined || session.completed || session.awaitingAck))
     )
     if (attention || session.id === revealSessionId) required = index
   }

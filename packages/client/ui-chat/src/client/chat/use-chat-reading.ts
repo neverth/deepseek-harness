@@ -28,6 +28,7 @@ export class ChatReading {
   private sampleTimer: number | null = null
   private probeFrame: number | null = null
   private sampled: ((sample: ReadingSample) => void) | null = null
+  private committed: ((sample: { readonly followingTail: boolean; readonly position: ChatScrollPosition | null }) => void) | null = null
 
   constructor(
     private readonly viewport: ChatViewport,
@@ -64,10 +65,23 @@ export class ChatReading {
     return () => { if (this.sampled === sampled) this.sampled = null }
   }
 
+  /**
+   * Observe committed reading positions (tail follow, settled scroll, or jump landing).
+   * @param listener - invoked after `commit` updates scroll memory.
+   * @returns a disposer detaching only this listener.
+   */
+  connectCommitted(
+    listener: (sample: { readonly followingTail: boolean; readonly position: ChatScrollPosition | null }) => void,
+  ): () => void {
+    this.committed = listener
+    return () => { if (this.committed === listener) this.committed = null }
+  }
+
   /** Cancel timers and animation frames and detach the sample listener. */
   dispose(): void {
     this.cancelPending()
     this.sampled = null
+    this.committed = null
   }
 
   /** Release bottom follow and pending sampling for an explicit navigation. */
@@ -214,6 +228,9 @@ export class ChatReading {
     if (followingTail) this.store.save(null)
     else if (landing.position !== null) this.store.save(landing.position)
     this.publish({ initialized, followingTail, activeTurn })
+    if (initialized) {
+      this.committed?.({ followingTail, position: followingTail ? null : landing.position })
+    }
   }
 
   private publish(state: ChatReadingState): void {
@@ -254,6 +271,7 @@ export class ChatReading {
       if (followingTail || position !== null) this.store.save(position)
       const activeTurn = this.follow.nearBottom(scroll.metrics) ? this.viewport.latestTurn : this.viewport.readVisibleTurn(scroll.metrics)
       this.publish({ initialized: true, followingTail, activeTurn })
+      this.committed?.({ followingTail, position: followingTail ? null : position })
     }
     this.sampled?.({ position, movedByReader: scroll.movedByReader, followingTail })
   }

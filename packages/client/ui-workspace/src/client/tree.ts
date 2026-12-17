@@ -69,6 +69,25 @@ export function currentRowSessionId(list: SessionListState): SessionId | undefin
   return session?.id
 }
 
+/**
+ * Resolve the ordinary Session at the root of one subagent lineage.
+ * @param list - sessions list snapshot.
+ * @param sessionId - possibly nested Session.
+ * @returns the nearest ancestor that is not a subagent, or the input when its
+ * lineage is unknown or cyclic.
+ */
+export function rootSessionId(list: SessionListState, sessionId: SessionId): SessionId {
+  let current = sessionId
+  const visited = new Set<SessionId>()
+  while (!visited.has(current)) {
+    visited.add(current)
+    const summary = list.byId[current]
+    if (summary === undefined || summary.origin !== 'subagent' || summary.parentId === undefined) return current
+    current = summary.parentId
+  }
+  return current
+}
+
 /** One top-level session row in a group or the flat list. */
 export interface SessionNode {
   id: SessionId
@@ -96,6 +115,12 @@ export interface SessionNode {
   updatedAt: number
   /** Workspace root the Session works in; absent when the Host reports none or an empty path. */
   cwd?: string
+  /** Nesting below the section member row: absent for a member, `1` for a direct subagent child. */
+  depth?: number
+  /** A direct subagent child rendered view-only: no rename, drag, move, pin, archive, or delete. */
+  subagent?: boolean
+  /** Direct parent of a nested subagent child. */
+  parentId?: SessionId
 }
 
 /** Session order selected by the Workspace browser. */
@@ -109,6 +134,8 @@ export interface GroupNode {
   workspaceId: WorkspaceId | undefined
   /** Backing hand-made group id; absent unless the section is one the user made. */
   customGroupId?: string
+  /** Optional creator label recorded for a hand-made group. */
+  creator?: string
   cwd: string | undefined
   /** Workspace creation time (epoch ms); absent for a hand-made group and the ungrouped bucket. */
   createdAt: number | undefined
@@ -128,6 +155,8 @@ export interface CustomGroupMembership {
   name: string
   /** Member ids in the user's order; ids the list no longer knows are ignored. */
   sessionIds: readonly SessionId[]
+  /** Optional creator label recorded when the group was created. */
+  creator?: string
 }
 
 /** One flat search row combining list metadata with an optional content match. */
@@ -167,6 +196,11 @@ export interface TreeView {
    * newest Session, anything else keeps the caller's section order.
    */
   orderBy?: SessionOrderBy
+  /**
+   * Whether to nest direct subagent children under their parent rows
+   * (enabled only on `template=modellaunch` custom-group views).
+   */
+  includeSubagents?: boolean
 }
 
 interface Group {
@@ -517,6 +551,105 @@ function sessionNode(
  * @param view - local expansion arrays.
  * @returns group sections in render order.
  */
+/** One direct subagent child with the identity its parent catalog recorded. */
+interface SubagentRow {
+  readonly summary: SessionSummary
+  readonly parentId: SessionId
+  /** Unique agent name among its siblings; absent for unnamed descriptors. */
+  readonly name?: string
+  /** Creation description recorded with the descriptor. */
+  readonly label?: string
+}
+
+/**
+ * Index every direct subagent child by its parent. Parent catalogs supply
+ * membership and order; summaries that only carry `parentId` remain as a
+ * fallback until the owning catalog arrives.
+ */
+function directChildren(list: SessionListState): Map<SessionId, readonly SubagentRow[]> {
+  const buckets = new Map<SessionId, SubagentRow[]>()
+  const placed = new Set<SessionId>()
+  const ranks = new Map<SessionId, number>()
+  const add = (row: SubagentRow): void => {
+    if (placed.has(row.summary.id)) return
+    placed.add(row.summary.id)
+    const bucket = buckets.get(row.parentId) ?? []
+    bucket.push(row)
+    buckets.set(row.parentId, bucket)
+  }
+  const complete = new Set<SessionId>()
+  for (const [parentId, snapshot] of Object.entries(list.projectionsBySession)) {
+    const entries = snapshot.values.subagentCatalog
+    if (entries === undefined) continue
+    complete.add(parentId as SessionId)
+    for (const [index, entry] of entries.entries()) {
+      if (entry.mode === 'external') continue
+      const summary = list.byId[entry.id]
+      if (summary === undefined || summary.origin !== 'subagent') continue
+      if (!placed.has(summary.id)) ranks.set(summary.id, index)
+      add({
+        summary,
+        parentId: parentId as SessionId,
+        ...('name' in entry ? { name: entry.name } : {}),
+        ...(entry.label === undefined ? {} : { label: entry.label }),
+      })
+    }
+  }
+  for (const summary of Object.values(list.byId)) {
+    if (summary.origin !== 'subagent' || summary.parentId === undefined || complete.has(summary.parentId)) continue
+    add({ summary, parentId: summary.parentId })
+  }
+  for (const bucket of buckets.values()) {
+    bucket.sort((left, right) => {
+      const leftRank = ranks.get(left.summary.id) ?? Number.MAX_SAFE_INTEGER
+      const rightRank = ranks.get(right.summary.id) ?? Number.MAX_SAFE_INTEGER
+      if (leftRank !== rightRank) return leftRank - rightRank
+      if (left.summary.updatedAt !== right.summary.updatedAt) return left.summary.updatedAt - right.summary.updatedAt
+      return left.summary.id.localeCompare(right.summary.id)
+    })
+  }
+  return buckets
+}
+
+/** Direct subagent rows nested below one visible parent. */
+function subagentRows(
+  children: ReadonlyMap<SessionId, readonly SubagentRow[]>,
+  parent: SessionSummary,
+  list: SessionListState,
+  statuses: SessionStatuses,
+  archived: ReadonlySet<SessionId>,
+): SessionNode[] {
+  return (children.get(parent.id) ?? []).map(row => subagentNode(row, list, statuses, archived))
+}
+
+/** Build one view-only child row without section membership or ordering. */
+function subagentNode(
+  row: SubagentRow,
+  list: SessionListState,
+  statuses: SessionStatuses,
+  archived: ReadonlySet<SessionId>,
+): SessionNode {
+  const status = statuses.get(row.summary.id)
+  const preview = latestPrompt(list, row.summary.id)
+  return {
+    id: row.summary.id,
+    title: row.label || row.name || sessionTitle(row.summary),
+    blank: false,
+    running: status?.running ?? row.summary.running,
+    runningSubagentCount: runningChildCount(list, row.summary.id, statuses),
+    completed: false,
+    failed: false,
+    pinned: false,
+    archived: archived.has(row.summary.id),
+    updatedAt: row.summary.updatedAt,
+    ...(row.summary.cwd === undefined || row.summary.cwd === '' ? {} : { cwd: row.summary.cwd }),
+    ...(preview === undefined ? {} : { preview }),
+    depth: 1,
+    subagent: true,
+    parentId: row.parentId,
+  }
+}
+
 export function deriveGroups(
   list: SessionListState,
   workspaces: readonly WorkspaceView[],
@@ -583,6 +716,7 @@ export function deriveCustomGroups(
   const currentGroup = current === undefined
     ? undefined
     : groups.find(group => group.sessionIds.includes(current))?.id ?? UNGROUPED_KEY
+  const children = view.includeSubagents === true ? directChildren(list) : undefined
   const sections: { node: GroupNode; latest: number }[] = []
   // Membership is accounted for before visibility: a Session the archived
   // filter hides still belongs to its group rather than to the bucket.
@@ -602,6 +736,7 @@ export function deriveCustomGroups(
     customGroupId: string | undefined,
     label: string,
     members: readonly SessionSummary[],
+    creator?: string,
   ): void => {
     const isExpanded = expandedGroups.has(key)
     sections.push({
@@ -609,6 +744,7 @@ export function deriveCustomGroups(
         key,
         workspaceId: undefined,
         ...(customGroupId === undefined ? {} : { customGroupId }),
+        ...(creator === undefined || creator === '' ? {} : { creator }),
         cwd: undefined,
         createdAt: undefined,
         label,
@@ -616,8 +752,10 @@ export function deriveCustomGroups(
         expanded: isExpanded,
         containsCurrent: key === currentGroup,
         sessions: isExpanded
-          ? sectionMembers(members, pinned, archived)
-            .map(session => sessionNode(session, list, statuses, pinned, archived))
+          ? sectionMembers(members, pinned, archived).flatMap(session => [
+            sessionNode(session, list, statuses, pinned, archived),
+            ...(children === undefined ? [] : subagentRows(children, session, list, statuses, archived)),
+          ])
           : [],
       },
       latest: latestMemberTime(members),
@@ -629,7 +767,7 @@ export function deriveCustomGroups(
     // group without archived Sessions contributes no section — the same rule
     // the Workspace grouping applies to a Workspace.
     if (rowState.archivedFilter === 'only' && members.length === 0) continue
-    section(group.id, group.id, group.name, members)
+    section(group.id, group.id, group.name, members, group.creator)
   }
   const stray = membersOf(list.ids)
   if (stray.length > 0) {

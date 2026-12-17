@@ -31,7 +31,7 @@ import type { RemoteEndpoint } from '@deepseek-ai/dsh-api-remote-access/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { HostObservable, SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots/client'
-import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { SessionId } from '@deepseek-ai/dsh-session/types'
 // Type-only: pulls the Controller service merges.
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-api-workspace-controller/client'
@@ -53,9 +53,13 @@ import {
   type WorkspaceBrowserInjected, type WorkspacePickerInjected,
 } from './contract/slots.ts'
 import { createWorkspaceShortcutControls, installWorkspaceShortcuts } from './shortcuts.ts'
+import { NO_WORKSPACE_LAUNCH, readWorkspaceLaunch } from './launch.ts'
 import { UiWorkspaceService } from './navigation.ts'
 import { createWorkspaceViewStore } from './stores.ts'
 import { mirrorViewSnapshots } from './view-host.ts'
+import { createModelLaunchActorSource, readModelLaunchActor } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { shouldFallbackToAllForGroup, shouldFallbackToAllForSession } from './only-mine.ts'
+import { SessionInitiatorHover, SessionInitiatorTrailing, type SessionInitiatorInjected } from './SessionInitiatorBadge.tsx'
 import { WorkspaceBrowser } from './rows/WorkspaceBrowser.tsx'
 import { ArchiveSessionRowButton, SessionArchiveConfirmDialog } from './session-actions/ArchiveSession.tsx'
 import { derive } from './session-actions/derived.ts'
@@ -68,7 +72,7 @@ import { registerToasts } from './toast/register.ts'
 import { WorkspacePicker, WorkspacePickerFactory } from './WorkspacePicker.tsx'
 import { en, ja, es, fr, de, ru, pt, zh, type WorkspaceKey } from './locales.ts'
 
-export type { StartSessionOptions, UiWorkspace } from './navigation.ts'
+export type { LaunchedGroupInfo, StartSessionOptions, UiWorkspace } from './navigation.ts'
 export type {
   DirectoryFlowOwnerProps, DirectoryFlowSlotName, DirectoryPickingHooks, DirectoryPickingInjected,
   MenuOpenState, RowToast, SessionDragType, SessionRenameTarget, SessionRowOwnerProps, UseMenuOpenState, WorkspaceBrowserInjected,
@@ -172,13 +176,17 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   // view order through the same instance the renderer hands the browser.
   const viewHandle = createWorkspaceViewStore()
   const viewInstance = viewHandle.create()
-  ctx.effect(() => mirrorViewSnapshots(viewInstance), 'ui-workspace: view snapshots')
+  const launch = typeof window === 'undefined' ? NO_WORKSPACE_LAUNCH : readWorkspaceLaunch(window.location.search)
+  ctx.effect(
+    () => mirrorViewSnapshots(workspaces, viewInstance, launch),
+    'ui-workspace: view snapshots',
+  )
   const viewStore: typeof viewHandle = { ...viewHandle, create: () => viewInstance }
   const rowToast = createSnapshotStore<RowToastState | null>(null)
   let toastSeq = 0
   const notify = (toast: RowToast): void => { rowToast.set({ ...toast, seq: ++toastSeq }) }
   const uiWorkspace = new UiWorkspaceService(
-    ctx, ctx.remote.directoryPicker, workspaces, sessions, viewInstance.actions, notify, config.recentViewLimit,
+    ctx, ctx.remote.directoryPicker, workspaces, sessions, viewInstance, notify, config.recentViewLimit, launch,
   )
   ctx.slots.provideRoot({
     hooks: { workspaces: workspaces.list },
@@ -371,14 +379,11 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
       ? [{ id: 'delete', label: ctx.locale.bind(NS)('delete.workspace'), icon: { key: 'workspace.delete' }, danger: true, separatorBefore: true,
         run: () => { requestWorkspaceAction(workspaceId, displayTitle, 'delete') } }] : [],
   }), 'workspace: delete menu action')
-  // Archives every unarchived Session of the Workspace regardless of the current
-  // list filter; a Host refusal for running work archives none of them.
   const archiveAllSessions = (workspaceId: WorkspaceId): void => {
     uiWorkspace.archiveAllSessions(workspaceId).then((archived) => {
       notify({ kind: 'workspaceSessionsArchived', count: archived.length })
       if (archived.length > 0) ctx.emit('workspace/sessions-archived', archived)
     }).catch((reason: unknown) => {
-      // Client plugin bundles do not share error-class identity, so the check goes by name.
       const failure = reason instanceof Error && reason.name === 'WorkspaceArchiveError'
         ? (reason as WorkspaceArchiveError).rpcError
         : undefined
@@ -402,8 +407,107 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
         run: () => { archiveAllSessions(workspaceId) } }]
     },
   }), 'workspace: archive sessions menu action')
+  const actorSource = createModelLaunchActorSource()
+  ctx.effect(() => () => { actorSource.dispose() }, 'ui-workspace: modellaunch actor source')
+  const onlyMineStore = createSnapshotStore<boolean>(false)
+  let preferenceRequestSeq = 0
+  let loadedPreferenceActor: string | undefined
+  let autoFallbackGroupId: string | undefined
+  const setOnlyMine = (next: boolean): void => {
+    preferenceRequestSeq++
+    onlyMineStore.set(next)
+    const actor = actorSource.getSnapshot()
+    if (actor === undefined) return
+    void workspaces.setActorPreference(actor, next).catch((reason: unknown) => {
+      console.warn('[ui-workspace] saving actor preference failed:', reason)
+    })
+  }
+  ctx.effect(() => {
+    const loadForActor = (): void => {
+      if (uiWorkspace.launchState.getSnapshot().template !== 'modellaunch') return
+      const actor = actorSource.getSnapshot()
+      if (actor === undefined) {
+        loadedPreferenceActor = undefined
+        onlyMineStore.set(false)
+        return
+      }
+      if (actor === loadedPreferenceActor) return
+      loadedPreferenceActor = actor
+      const seq = ++preferenceRequestSeq
+      void workspaces.getActorPreference(actor).then((pref) => {
+        if (seq !== preferenceRequestSeq || actorSource.getSnapshot() !== actor) return
+        onlyMineStore.set(pref.onlyMine)
+      }).catch((reason: unknown) => {
+        console.warn('[ui-workspace] loading actor preference failed:', reason)
+      })
+    }
+    loadForActor()
+    const stopActor = actorSource.subscribe(loadForActor)
+    const stopLaunch = uiWorkspace.launchState.subscribe(loadForActor)
+    return () => {
+      stopActor()
+      stopLaunch()
+    }
+  }, 'ui-workspace: load actor preference')
+  ctx.effect(() => {
+    let autoFallbackSessionId: string | undefined
+    const reconcileDeepLink = (): void => {
+      const launch = uiWorkspace.launchState.getSnapshot()
+      if (launch.template !== 'modellaunch') {
+        autoFallbackGroupId = undefined
+        autoFallbackSessionId = undefined
+        return
+      }
+      const sessionSnapshot = sessions.list.getSnapshot()
+      if (sessionSnapshot.phase !== 'ready') return
+      const viewSnapshot = viewInstance.getSnapshot()
+      const needGroupFallback = launch.groupId !== undefined
+        && autoFallbackGroupId !== launch.groupId
+        && shouldFallbackToAllForGroup({
+          groupId: launch.groupId,
+          groups: viewSnapshot.customGroups,
+          customMembers: viewSnapshot.customMembers,
+          sessionsById: sessionSnapshot.byId,
+          actor: actorSource.getSnapshot(),
+          onlyMine: onlyMineStore.getSnapshot(),
+        })
+      const needSessionFallback = launch.sessionId !== undefined
+        && autoFallbackSessionId !== launch.sessionId
+        && shouldFallbackToAllForSession({
+          sessionId: launch.sessionId,
+          groups: viewSnapshot.customGroups,
+          customMembers: viewSnapshot.customMembers,
+          sessionsById: sessionSnapshot.byId,
+          actor: actorSource.getSnapshot(),
+          onlyMine: onlyMineStore.getSnapshot(),
+        })
+      if (!needGroupFallback && !needSessionFallback) return
+      if (launch.groupId !== undefined) autoFallbackGroupId = launch.groupId
+      if (launch.sessionId !== undefined) autoFallbackSessionId = launch.sessionId
+      setOnlyMine(false)
+      const rootId = launch.sessionId === undefined
+        ? undefined
+        : (sessionSnapshot.byId[SessionId(launch.sessionId)]?.parentId ?? launch.sessionId)
+      const expandGroupId = launch.groupId ?? (rootId === undefined
+        ? undefined
+        : viewSnapshot.customGroups.find(group => viewSnapshot.customMembers[group.id]?.includes(rootId))?.id)
+      if (expandGroupId !== undefined && viewSnapshot.groupExpansion[expandGroupId] !== true) {
+        viewInstance.actions.setGroupExpanded(expandGroupId, true)
+      }
+    }
+    reconcileDeepLink()
+    const stops = [
+      onlyMineStore.subscribe(reconcileDeepLink),
+      actorSource.subscribe(reconcileDeepLink),
+      viewInstance.subscribe(reconcileDeepLink),
+      sessions.list.subscribe(reconcileDeepLink),
+      uiWorkspace.launchState.subscribe(reconcileDeepLink),
+    ]
+    return () => { for (const stop of stops) stop() }
+  }, 'ui-workspace: deep-link only-mine fallback')
   const browserInjected = (): WorkspaceBrowserInjected => ({
     settleWorkspaceAction: () => { workspaceActionRequest.set(null) },
+    setOnlyMine,
     // Explicit group actions keep their target; unscoped New Session inherits
     // the current Session Workspace before the recent-Workspace fallback.
     startSession: (workspaceId, options) => { uiWorkspace.startSession(workspaceId, options) },
@@ -420,15 +524,23 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     },
     unarchiveSession: async (sessionId) => { await uiWorkspace.unarchiveSession(sessionId) },
     createWorkspace: input => workspaces.create(input),
-    createCustomGroup: (name) => { viewInstance.actions.createCustomGroup(name) },
+    createCustomGroup: (name) => {
+      viewInstance.actions.createCustomGroup(
+        name,
+        uiWorkspace.launch.template === 'modellaunch' ? readModelLaunchActor() : undefined,
+      )
+    },
     renameCustomGroup: (groupId, name) => { viewInstance.actions.renameCustomGroup(groupId, name) },
     deleteCustomGroup: (groupId) => { viewInstance.actions.deleteCustomGroup(groupId) },
     requestSearch: shortcutControls.search,
     requestAddWorkspace: shortcutControls.add,
     closeAddWorkspace: shortcutControls.closeAdd,
     setDirectoryBusy: shortcutControls.directoryBusy,
-    hooks: { workspaceActionRequest, contextMenuOpener: ctx.contextMenus.opener, directoryFlow: browserFlowSource, hostInfo,
-      headerActionCount, workspaceShortcuts: shortcutControls.state, shortcuts: ctx.shortcuts.catalog },
+    hooks: {
+      launch: uiWorkspace.launchState, workspaceActionRequest, contextMenuOpener: ctx.contextMenus.opener,
+      directoryFlow: browserFlowSource, hostInfo, headerActionCount, workspaceShortcuts: shortcutControls.state,
+      shortcuts: ctx.shortcuts.catalog, onlyMine: onlyMineStore, actor: actorSource,
+    },
   })
   const moveToGroupInjected = (): MoveToGroupInjected => ({
     hooks: { customGroups: customGroupOptions },
@@ -475,6 +587,23 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   ctx.slots.inject('sidebar.workspaces.session.menu.item', () =>
     ctx.slots.register({ name: 'sidebar.workspaces.session.menu.item', id: 'move-to-group', order: 250, locale: NS, inject: moveToGroupInjected }, MoveToGroupMenuItem),
   )
+  const initiatorInjected = (): SessionInitiatorInjected => ({
+    hooks: { launch: uiWorkspace.launchState },
+  })
+  ctx.slots.inject('sidebar.session.row.trailing', () => ctx.slots.register({
+    name: 'sidebar.session.row.trailing',
+    id: 'session-initiator',
+    order: 50,
+    locale: NS,
+    inject: initiatorInjected,
+  }, SessionInitiatorTrailing))
+  ctx.slots.inject('sidebar.session.row.hover', () => ctx.slots.register({
+    name: 'sidebar.session.row.hover',
+    id: 'session-initiator',
+    order: 50,
+    locale: NS,
+    inject: initiatorInjected,
+  }, SessionInitiatorHover))
   ctx.slots.inject('sidebar.workspaces.session.row.action', function* () {
     yield ctx.slots.register({ name: 'sidebar.workspaces.session.row.action', id: 'archive', order: 100, locale: NS, inject: archiveInjected }, ArchiveSessionRowButton)
     yield ctx.slots.register({ name: 'sidebar.workspaces.session.row.action', id: 'pin', order: 200, locale: NS, inject: pinInjected }, PinSessionRowButton)

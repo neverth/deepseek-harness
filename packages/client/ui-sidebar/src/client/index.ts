@@ -40,8 +40,21 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
 /** Dictionary namespace owned by this plugin. */
 const NS = 'sidebar'
 
+import { NO_WORKSPACE_LAUNCH, type WorkspaceLaunch } from '@deepseek-ai/dsh-client-ui-primitives/client'
+
+const FALLBACK_LAUNCH = {
+  getSnapshot: (): WorkspaceLaunch => NO_WORKSPACE_LAUNCH,
+  subscribe: () => () => {},
+}
+const FALLBACK_LAUNCH_GROUP = {
+  getSnapshot: (): null => null,
+  subscribe: () => () => {},
+}
+
 interface WorkspaceNavigation {
-  startSession(workspaceId?: Parameters<SidebarRootInjected['startSession']>[0]): void
+  startSession(workspaceId?: Parameters<SidebarRootInjected['startSession']>[0], options?: { readonly newGroup: boolean }): void
+  readonly launchState?: SidebarRootInjected['hooks']['launch']
+  readonly launchGroupState?: SidebarRootInjected['hooks']['launchGroup']
 }
 
 /** Services required by the sidebar plugin. */
@@ -79,11 +92,16 @@ export function apply(ctx: ClientContext): void {
     // The shell's New Session button rides the Workspace UI's shared action
     // (current Session Workspace, then recent Workspace).
     startSession: (workspaceId) => { workspaceNavigation.startSession(workspaceId) },
+    startFreshSession: () => { workspaceNavigation.startSession(undefined, { newGroup: true }) },
     toggleSidebar: () => { ctx.layout.toggleSidebar() },
     selectPanel: (id) => { ctx.layout.selectPanel(id) },
     setPinned: panelPins.setPinned,
     trackEntryClick: (attributes) => { ctx.get('productAnalytics')?.track('sidebar_menu_click', attributes) },
-    hooks: { panels, shortcuts: ctx.shortcuts.catalog, entryPins: panelPins.unpinned, entryActions },
+    hooks: {
+      launch: workspaceNavigation.launchState ?? FALLBACK_LAUNCH,
+      launchGroup: workspaceNavigation.launchGroupState ?? FALLBACK_LAUNCH_GROUP,
+      panels, shortcuts: ctx.shortcuts.catalog, entryPins: panelPins.unpinned, entryActions,
+    },
   })
   ctx.slots.inject('sidebar', function* () {
     yield ctx.slots.registerFactory({

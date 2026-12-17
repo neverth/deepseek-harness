@@ -129,6 +129,7 @@ export function createSidebarRightController(tabs: SidebarRightTabRegistry, pin:
         const surface = store.getSnapshot().bySession[sessionId]
         inventory.update(sessionId, Object.values(surface?.layout.tabs ?? {}))
         if (surface !== undefined) controller.tabDomain.sync(sessionId, surface.layout)
+        host.onSurfaceChange?.(sessionId)
       }
       const adoption: Adoption = { store, unsubscribe: store.subscribe(sync) }
       adopted.set(sessionId, adoption)
@@ -161,6 +162,8 @@ export interface SidebarRightHost {
    * @param close - the synchronous cleanup and removal.
    */
   readonly closeWithFocus: (sessionId: SessionId, paneId: PaneId, close: () => void) => void
+  /** Optional observer notified whenever one Session's committed right-sidebar surface changes. */
+  readonly onSurfaceChange?: (sessionId: SessionId) => void
 }
 
 /** Where an open lands; every field is optional and the defaults are the common case. */
@@ -407,6 +410,29 @@ export class SidebarRightController implements ISidebarRight {
    */
   tabsIn(sessionId: SessionId): readonly TabRecord[] {
     return Object.values(this.adopted.get(sessionId)?.store.getSnapshot().bySession[sessionId]?.layout.tabs ?? {})
+  }
+
+  /**
+   * Whether one Session's right-sidebar surface store is currently mounted and adopted.
+   * @param sessionId - Session id to check.
+   * @returns true once `adopt` has attached the Session's store.
+   */
+  hasAdopted(sessionId: SessionId): boolean {
+    return this.adopted.has(sessionId)
+  }
+
+  /**
+   * Read the active visible tab's `contentId` for one Session (expanded dock or floating pane).
+   * @param sessionId - Session owning the layout.
+   * @returns the visible active tab's `contentId`, or undefined when collapsed or empty.
+   */
+  activeVisibleContent(sessionId: SessionId): string | undefined {
+    const surface = this.adopted.get(sessionId)?.store.getSnapshot().bySession[sessionId]
+    if (surface === undefined) return undefined
+    const pane = getPane(surface.layout, surface.layout.activePaneId)
+    if (pane.host !== 'float' && !surface.layout.expanded) return undefined
+    if (pane.activeTabId === undefined) return undefined
+    return surface.layout.tabs[pane.activeTabId]?.contentId
   }
 
   /**

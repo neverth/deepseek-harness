@@ -2,6 +2,7 @@
 
 import { Service, type Context } from '@deepseek-ai/cordis'
 import type { AccessEffect, RemoteEndpoint } from '@deepseek-ai/dsh-api-remote-access/client'
+import { readModelLaunchActor, readWorkspaceLaunch, syncLaunchUrl } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ClientRemote, DirectoryListing, RemoteFailure } from '@deepseek-ai/dsh-api-remotes/client'
 import type {
   ISessions,
@@ -14,18 +15,22 @@ import type {
 // Type-only: pulls the `agentPreset` Session projection value into this program.
 import type {} from '@deepseek-ai/dsh-agent-preset-registry/types'
 import { createSnapshotStore, type ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
+import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client'
 import type {
   IWorkspaces, WorkspaceId, WorkspaceSnapshot, WorkspaceView,
 } from '@deepseek-ai/dsh-api-workspace-controller/client'
-import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
-import type { DraftInitializationOptions } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { BeforeSubmitRequest, DraftInitializationOptions } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { RowToast } from './contract/slots.ts'
+import { MODEL_LAUNCH_WORKSPACE_TITLE, NO_WORKSPACE_LAUNCH, type WorkspaceLaunch } from './launch.ts'
 import { pinOrderAccounts, pinOrderSource } from './pin-order.ts'
 import { RecentSessionViews } from './recent-views.ts'
-import type { WorkspaceViewStoreActions } from './stores.ts'
+import { nextCustomGroupId, type WorkspaceViewInstance } from './stores.ts'
+import { rootSessionId } from './tree.ts'
+import { agentGroupDocument } from './view-host.ts'
 
 interface MainSelection {
   readonly sessionId?: SessionId
@@ -36,10 +41,29 @@ interface MainSelection {
 export interface StartSessionOptions extends DraftInitializationOptions {
   /** Agent preset the Session runs; the Host default when omitted. */
   readonly agentPreset?: string
+  /** On model-launch pages, create an independent blank and leave the selected group after opening it. */
+  readonly newGroup?: boolean
+  /** Explicit hand-made group id to open or reuse a blank Session inside. */
+  readonly groupId?: string
 }
+
+/** Display summary of the active hand-made group on model-launch pages. */
+export interface LaunchedGroupInfo {
+  readonly id: string
+  readonly name: string
+  readonly creator?: string
+}
+
+type SessionConnectionOptions = Pick<StartSessionOptions, 'agentPreset' | 'newGroup' | 'groupId'>
 
 /** Workspace archive and directory operations consumed by Client UI domains. */
 export interface UiWorkspace {
+  /** Current group and template reflected in the page URL. */
+  readonly launch: WorkspaceLaunch
+  /** Reactive group and template for surfaces that remain mounted during navigation. */
+  readonly launchState: HostObservable<WorkspaceLaunch>
+  /** Reactive summary of the active hand-made group on model-launch pages, or null on home / non-template views. */
+  readonly launchGroupState: HostObservable<LaunchedGroupInfo | null>
   /**
    * Select a Session and show its Conversation as one UI navigation action.
    * @param target - known Session identity or durable direct-parent subagent address to display.
@@ -58,7 +82,7 @@ export interface UiWorkspace {
   openWorkspace(
     workspaceId: WorkspaceId,
     beforeOpen?: (sessionId: SessionId) => void,
-    options?: Pick<StartSessionOptions, 'agentPreset'>,
+    options?: SessionConnectionOptions,
   ): Promise<void>
   /**
    * Fork a Session without changing the current selection.
@@ -81,7 +105,7 @@ export interface UiWorkspace {
    * @param options - choices for the created or reused Session.
    * @returns a Session already addressable through the Session Controller.
    */
-  connectWorkspace(workspaceId: WorkspaceId, options?: Pick<StartSessionOptions, 'agentPreset'>): Promise<SessionId>
+  connectWorkspace(workspaceId: WorkspaceId, options?: SessionConnectionOptions): Promise<SessionId>
   /**
    * Open the Workspace blank `connectWorkspace` resolves, so New Session returns to that blank's
    * unsent draft. A creation the Host refuses is shown through the Workspace notice and leaves the
@@ -173,9 +197,19 @@ export class DirectoryBrowseError extends Error {
 
 /** Implements Workspace archive and directory UI operations. */
 class UiWorkspaceService extends Service implements UiWorkspace {
-  /** The latest in-flight connection per Workspace; a request joins it only when both name the same preset. */
+  readonly launchState: ReturnType<typeof createSnapshotStore<WorkspaceLaunch>>
+  readonly launchGroupState: ReturnType<typeof createSnapshotStore<LaunchedGroupInfo | null>>
+
+  /** Current group and template reflected in the page URL. */
+  get launch(): WorkspaceLaunch {
+    return this.launchState.getSnapshot()
+  }
+
+  /** The latest connection per Workspace, shared only for matching preset and group choices. */
   private readonly connecting = new Map<WorkspaceId, {
     readonly agentPreset: string | undefined
+    readonly groupId: string | null | undefined
+    readonly newGroup: boolean
     readonly attempt: Promise<SessionId>
   }>()
   private readonly lifetime = new AbortController()
@@ -185,33 +219,61 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   private mainReference: SessionReference | undefined
   private readonly recentViews: RecentSessionViews
   private restorationNavigation: AbortSignal | undefined
+  /** Group prepared for the templated home's task, fixed at its first send. */
+  private launchedTask: { readonly sessionId: SessionId; readonly groupId: string } | undefined
 
   /**
    * @param ctx - Client root Context.
    * @param directoryPicker - the directory-picking Remote namespace.
    * @param workspaces - pure Workspace Controller.
    * @param sessions - pure Session Controller.
-   * @param view - the browser's viewing-store write set (one instance shared with its registration).
+   * @param view - the browser's viewing-store instance: its actions write view state and its snapshot
+   * names the launched group's members.
    * @param notify - show one notice through the Workspace notice channel.
    * @param recentViewLimit - Host-synced count of recently viewed Sessions needing no attention kept
    * besides the main-view Session; absent until a value arrives, and followed while it changes.
+   * @param launch - group and template named by the page URL.
+   * @param now - clock for the generated task-group name.
    */
   constructor(
     ctx: Context,
     private readonly directoryPicker: ClientRemote['directoryPicker'],
     private readonly workspaces: IWorkspaces,
     private readonly sessions: ISessions,
-    private readonly view: Pick<WorkspaceViewStoreActions, 'pinSessionOrder' | 'placeForkOrder'>,
+    private readonly view: WorkspaceViewInstance,
     private readonly notify: (toast: RowToast) => void,
     recentViewLimit: ObservableSnapshot<number | undefined>,
+    launch: WorkspaceLaunch = NO_WORKSPACE_LAUNCH,
+    private readonly now: () => Date = () => new Date(),
   ) {
     super(ctx, 'uiWorkspace')
+    this.launchState = createSnapshotStore(launch)
+    this.launchGroupState = createSnapshotStore<LaunchedGroupInfo | null>(
+      resolveLaunchedGroupInfo(launch, view.getSnapshot().customGroups),
+    )
     this.recentViews = new RecentSessionViews(sessions, workspaces, ctx.uiSession.sessionStatus, recentViewLimit)
     ctx.effect(() => {
+      const syncLaunchGroup = (): void => {
+        const next = resolveLaunchedGroupInfo(this.launchState.getSnapshot(), this.view.getSnapshot().customGroups)
+        const prev = this.launchGroupState.getSnapshot()
+        if (sameLaunchedGroupInfo(prev, next)) return
+        this.launchGroupState.set(next)
+      }
+      const stopLaunchGroupLaunch = this.launchState.subscribe(syncLaunchGroup)
+      const stopLaunchGroupView = this.view.subscribe(syncLaunchGroup)
+      syncLaunchGroup()
       const stop = this.watchNavigation()
       const stopRecentViews = this.recentViews.start()
+      const stopLaunch = this.focusLaunchedGroup(launch)
+      const stopTask = this.watchLaunchedTask()
+      const stopSubmit = ctx.on('conversation/before-submit', (request, next) => this.beforeSubmit(request, next))
       return () => {
+        stopSubmit()
+        stopTask()
+        stopLaunch()
         stop()
+        stopLaunchGroupView()
+        stopLaunchGroupLaunch()
         this.lifetime.abort()
         const reference = this.mainReference
         this.mainReference = undefined
@@ -221,37 +283,58 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     }, 'ui-workspace: Workspace navigation policy')
   }
 
-  connectWorkspace(workspaceId: WorkspaceId, options: Pick<StartSessionOptions, 'agentPreset'> = {}): Promise<SessionId> {
+  connectWorkspace(workspaceId: WorkspaceId, options: SessionConnectionOptions = {}): Promise<SessionId> {
     return this.connectBlank(workspaceId, options)
   }
 
   /**
-   * @param reuse - preset for the reused or created blank.
+   * @param reuse - preset and group choices for the reused or created blank.
    */
   private async connectBlank(
     workspaceId: WorkspaceId,
-    reuse: Pick<StartSessionOptions, 'agentPreset'>,
+    reuse: SessionConnectionOptions,
   ): Promise<SessionId> {
     const workspace = this.workspaces.list.getSnapshot().items
       .find(item => item.workspaceId === workspaceId)
     if (workspace === undefined) {
       throw new Error(`uiWorkspace.connectWorkspace: unknown workspace ${workspaceId}`)
     }
+    const templateMode = this.launch.template === 'modellaunch'
+    const explicitGroupId = reuse.groupId
+    const newGroup = templateMode && reuse.newGroup === true && explicitGroupId === undefined
+    const groupId = explicitGroupId ?? (templateMode ? this.launch.groupId ?? this.launchedTask?.groupId ?? null : undefined)
     const inflight = this.connecting.get(workspaceId)
-    if (inflight !== undefined && inflight.agentPreset === reuse.agentPreset) return inflight.attempt
+    if (inflight !== undefined && inflight.agentPreset === reuse.agentPreset
+      && inflight.groupId === groupId && inflight.newGroup === newGroup) return inflight.attempt
 
-    const attempt = this.createInWorkspace(workspace, reuse).finally(() => {
+    const attempt = this.createInWorkspace(workspace, reuse, groupId, newGroup, templateMode).finally(() => {
       if (this.connecting.get(workspaceId)?.attempt === attempt) this.connecting.delete(workspaceId)
     })
-    this.connecting.set(workspaceId, { agentPreset: reuse.agentPreset, attempt })
+    this.connecting.set(workspaceId, { agentPreset: reuse.agentPreset, groupId, newGroup, attempt })
     return attempt
   }
 
   /** Name the first reusable member blank; a requested preset also skips blanks listing another preset. */
-  private createInWorkspace(workspace: WorkspaceView, options: Pick<StartSessionOptions, 'agentPreset'>): Promise<SessionId> {
+  private async createInWorkspace(
+    workspace: WorkspaceView,
+    options: SessionConnectionOptions,
+    groupId: string | null | undefined,
+    newGroup: boolean,
+    syncHostGroups: boolean,
+  ): Promise<SessionId> {
+    if (syncHostGroups && groupId !== undefined && !newGroup) {
+      const groups = await this.workspaces.listGroups()
+      this.view.actions.adoptHostGroups(groups)
+    }
     const archived = this.workspaces.list.getSnapshot().archivedSessionIds
     const sessions = this.sessions.list.getSnapshot()
+    const members = this.view.getSnapshot().customMembers
     const blank = sessions.ids.find((id) => {
+      if (newGroup) return false
+      if (groupId !== undefined) {
+        const owner = Object.entries(members).find(([, ids]) => ids.includes(id))?.[0] ?? null
+        if (owner !== groupId) return false
+      }
       const summary = sessions.byId[id]
       const listed = summary?.projectionValues?.agentPreset
       return summary !== undefined && summary.blank && summary.cwd === workspace.path
@@ -308,12 +391,24 @@ class UiWorkspaceService extends Service implements UiWorkspace {
 
   openSession(target: SessionTarget): void {
     this.replaceMain(target, this.lifetime.signal, 'reveal')
+    const sessionId = typeof target === 'string' ? target : target.parentSessionId
+    const root = rootSessionId(this.sessions.list.getSnapshot(), sessionId)
+    const state = this.view.getSnapshot()
+    const groupId = state.customGroups.find(group => state.customMembers[group.id]?.includes(root))?.id
+    if (this.launch.template === 'modellaunch') {
+      if (groupId !== undefined && groupId !== this.launch.groupId) {
+        this.adoptLaunchGroup(groupId)
+      }
+    } else if (groupId !== this.launch.groupId) {
+      syncLaunchUrl({ groupId: groupId ?? null })
+      this.launchState.set({ ...this.launch, groupId })
+    }
   }
 
   openWorkspace(
     workspaceId: WorkspaceId,
     beforeOpen?: (sessionId: SessionId) => void,
-    options: Pick<StartSessionOptions, 'agentPreset'> = {},
+    options: SessionConnectionOptions = {},
   ): Promise<void> {
     return this.openWorkspaceSession(workspaceId, beforeOpen, options)
   }
@@ -321,7 +416,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   private async openWorkspaceSession(
     workspaceId: WorkspaceId,
     beforeOpen: ((sessionId: SessionId) => void) | undefined,
-    reuse: Pick<StartSessionOptions, 'agentPreset'>,
+    reuse: SessionConnectionOptions,
   ): Promise<void> {
     const navigation = AbortSignal.any([this.ctx.layout.beginNavigation(), this.lifetime.signal])
     let sessionId: SessionId
@@ -342,6 +437,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     onCreated?: (childId: SessionId) => void,
     options?: Pick<Parameters<ISessions['fork']>[0], 'allowMigration' | 'atSeq'>,
   ): Promise<SessionId> {
+    const sender = readModelLaunchActor()
     return this.sessions.fork({
       sessionId,
       increaseTitle: true,
@@ -351,18 +447,33 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       },
       ...options?.allowMigration === undefined ? {} : { allowMigration: options.allowMigration },
       ...options?.atSeq === undefined ? {} : { atSeq: options.atSeq },
+      ...sender === undefined ? {} : { sender },
     })
   }
 
   /**
-   * Save a Manual fork child directly above its source in each order that lists the source:
-   * the source's group or Ungrouped, and the flat list. An order that already saves the child keeps
-   * its position. Owner disposal or a pending Workspace list suppresses the write.
+   * Inherit the source's custom sidebar group (placing the child directly above
+   * its source when the child is not already grouped), and save a Manual fork
+   * child directly above its source in each order that lists the source:
+   * the source's group or Ungrouped, and the flat list. An order that already
+   * saves the child keeps its position. Owner disposal or a pending Workspace
+   * list suppresses the Manual order write.
    */
   private placeFork(childId: SessionId, sourceId: SessionId): void {
+    if (this.lifetime.signal.aborted) return
+    const viewState = this.view.getSnapshot()
+    const alreadyGrouped = Object.values(viewState.customMembers).some(members => members.includes(childId))
+    if (!alreadyGrouped) {
+      const sourceGroupId = viewState.customGroups.find(
+        group => viewState.customMembers[group.id]?.includes(sourceId),
+      )?.id
+      if (sourceGroupId !== undefined) {
+        this.view.actions.moveCustomMember(childId, sourceGroupId, sourceId)
+      }
+    }
     const { items, pinnedSessionIds, archivedSessionIds, phase } = this.workspaces.list.getSnapshot()
-    if (this.lifetime.signal.aborted || phase !== 'ready') return
-    this.view.placeForkOrder(
+    if (phase !== 'ready') return
+    this.view.actions.placeForkOrder(
       childId,
       sourceId,
       pinOrderAccounts(items, sourceId),
@@ -371,7 +482,9 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   }
 
   startSession(workspaceId?: WorkspaceId, options?: StartSessionOptions): void {
-    const { agentPreset, ...draft } = options ?? {}
+    const { agentPreset, newGroup, groupId: explicitGroupId, ...draft } = options ?? {}
+    const templateMode = this.launch.template === 'modellaunch'
+    const fresh = newGroup === true && templateMode && explicitGroupId === undefined
     const draftOptions = options === undefined ? undefined : draft
     const initializeDraft = draftOptions !== undefined && (draftOptions.prompt !== undefined
       || (draftOptions.whenDraftExists ?? (draftOptions.clearPreviousDraft === true ? 'replace' : 'keep')) === 'replace')
@@ -384,7 +497,12 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     const recent = workspace.phase === 'ready' && sessions.phase === 'ready'
       ? recentWorkspace(workspace.items, sessions.byId)
       : undefined
-    const target = workspaceId ?? currentWorkspaceId ?? recent
+    const targetGroupId = explicitGroupId ?? (templateMode && !fresh ? this.launch.groupId : undefined)
+    const groupTarget = targetGroupId === undefined
+      ? undefined
+      : groupWorkspace(workspace.items, this.view.getSnapshot().customMembers[targetGroupId], workspace.archivedSessionIds)
+        ?? (templateMode ? launchHomeWorkspace(workspace.items) : undefined)
+    const target = workspaceId ?? groupTarget ?? (fresh ? launchHomeWorkspace(workspace.items) : undefined) ?? currentWorkspaceId ?? recent
     if (target === undefined) {
       if (initializeDraft) {
         this.notify({ kind: 'createFailed', message: this.ctx.locale.bind('workspace')('draft.workspaceRequired') })
@@ -393,14 +511,212 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       this.clearMain()
       return
     }
-    const opening = this.openWorkspace(target, initializeDraft ? (id) => {
+    const opening = this.openWorkspace(target, (id) => {
+      if (fresh) this.adoptLaunchGroup(undefined)
+      else if (explicitGroupId !== undefined) this.assignExplicitGroup(id, explicitGroupId)
+      else this.assignLaunchGroup(id)
+      if (!initializeDraft) return
       const binding = this.sessions.binding(id)
       if (binding === undefined) this.draftPreparationFailed()
       this.prepareDraft(binding, draftOptions)
-    } : undefined, agentPreset === undefined ? {} : { agentPreset })
+    }, {
+      ...agentPreset === undefined ? {} : { agentPreset },
+      ...fresh ? { newGroup: true } : {},
+      ...explicitGroupId === undefined ? {} : { groupId: explicitGroupId },
+    })
     void opening.catch(
       (reason: unknown) => { console.warn('new session failed:', reason) },
     )
+  }
+
+  /** Add a Session created from a group header's inline control to that group and focus its URL on template pages. */
+  private assignExplicitGroup(sessionId: SessionId, groupId: string): void {
+    const state = this.view.getSnapshot()
+    if (!state.customGroups.some(group => group.id === groupId)) return
+    if (state.groupExpansion[groupId] !== true) this.view.actions.setGroupExpanded(groupId, true)
+    if (!state.customMembers[groupId]?.includes(sessionId)) {
+      this.view.actions.moveCustomMember(sessionId, groupId)
+    }
+    if (this.launch.template === 'modellaunch') this.adoptLaunchGroup(groupId)
+  }
+
+  /** Add a Session created from a templated launch to the group the URL names. */
+  private assignLaunchGroup(sessionId: SessionId): void {
+    const groupId = this.launch.groupId ?? this.launchedTask?.groupId
+    if (groupId === undefined || this.launch.template === undefined) return
+    const state = this.view.getSnapshot()
+    if (!state.customGroups.some(group => group.id === groupId)) return
+    if (state.groupExpansion[groupId] !== true) this.view.actions.setGroupExpanded(groupId, true)
+    if (!state.customMembers[groupId]?.includes(sessionId)) {
+      this.view.actions.moveCustomMember(sessionId, groupId)
+    }
+  }
+
+  /**
+   * Prepare the launched task's group before its prompt leaves the browser:
+   * the Host assembles the turn from its own group document, so a group
+   * created after the send would miss the first turn.
+   * @param request - the draft's target Session.
+   * @param next - continues the send.
+   */
+  private async beforeSubmit(request: BeforeSubmitRequest, next: () => Promise<void>): Promise<void> {
+    await this.prepareLaunchedTask(request.sessionId)
+    await next()
+  }
+
+  /**
+   * Create the group the templated home's task belongs to and hand it to the
+   * Host. A failed push keeps the message sendable: the group already exists
+   * in this browser, and the next send retries the Host document.
+   * @param sessionId - Session about to receive its first prompt.
+   */
+  private async prepareLaunchedTask(sessionId: SessionId): Promise<void> {
+    const isCurrentHome = (): boolean => this.launch.template === 'modellaunch'
+      && this.launch.groupId === undefined && sessionId === this.mainReference?.sessionId
+    if (!isCurrentHome()) return
+    const prepared = this.launchedTask
+    if (prepared !== undefined && prepared.sessionId !== sessionId) return
+    if (prepared === undefined) {
+      if (!await this.mergeHostGroups()) return
+      if (!isCurrentHome()) return
+      const stamp = launchGroupStamp(this.now())
+      const name = this.ctx.locale.bind('workspace')('group.launchName', { stamp })
+      const groupId = nextCustomGroupId(this.view.getSnapshot().customGroupSeq)
+      this.view.actions.createCustomGroup(name, readModelLaunchActor())
+      this.view.actions.moveCustomMember(sessionId, groupId)
+      this.launchedTask = { sessionId, groupId }
+    }
+    try {
+      await this.workspaces.saveGroups(agentGroupDocument(this.view))
+    } catch (reason: unknown) {
+      console.error('[ui-workspace] saving the launched task group failed:', reason)
+    }
+  }
+
+  /**
+   * Merge the Host's group document into this browser before replacing it.
+   * @returns whether the Host document was read; a failed read keeps the
+   * caller from pushing a document that could drop groups it never saw.
+   */
+  private async mergeHostGroups(): Promise<boolean> {
+    try {
+      const groups = await this.workspaces.listGroups()
+      if (groups.length > 0) this.view.actions.adoptHostGroups(groups)
+      return true
+    } catch (reason: unknown) {
+      console.error('[ui-workspace] reading the Host group document failed:', reason)
+      return false
+    }
+  }
+
+  /**
+   * Select the prepared task's group link once its first prompt is
+   * accepted, so the group membership is visible in every surface.
+   * @returns the subscription stopping a pending selection.
+   */
+  private watchLaunchedTask(): () => void {
+    let stopped = false
+    let stop = (): void => {}
+    const attempt = (): void => {
+      const launched = this.launchedTask
+      if (stopped || launched === undefined) return
+      const summary = this.sessions.list.getSnapshot().byId[launched.sessionId]
+      if (summary === undefined || summary.blank) return
+      this.adoptLaunchGroup(launched.groupId, launched.sessionId)
+    }
+    stop = this.sessions.list.subscribe(attempt)
+    return () => {
+      stopped = true
+      stop()
+    }
+  }
+
+  /** Publish a group selection without remounting the application. */
+  private adoptLaunchGroup(groupId: string | undefined, sessionId?: SessionId): void {
+    if (groupId === undefined) {
+      syncLaunchUrl({ groupId: null, sessionId: null, seq: null, file: null })
+    } else if (sessionId !== undefined) {
+      syncLaunchUrl({ groupId, sessionId })
+    } else {
+      syncLaunchUrl({ groupId })
+    }
+    this.launchedTask = undefined
+    this.launchState.set({
+      ...this.launch,
+      groupId,
+      ...(groupId === undefined ? { sessionId: undefined } : sessionId === undefined ? {} : { sessionId }),
+    })
+  }
+
+  /**
+   * Focus the Session or group named by the page URL. The Host group document
+   * arrives asynchronously and the Session list may still be loading, so the
+   * attempt repeats on either source until it can land. An explicit `session=`
+   * takes precedence over a group's saved or first unarchived member.
+   * @returns the subscription stopping a pending focus attempt.
+   */
+  private focusLaunchedGroup(initialLaunch: WorkspaceLaunch): () => void {
+    const groupId = initialLaunch.groupId
+    const targetSessionId = initialLaunch.sessionId
+    if (groupId === undefined && targetSessionId === undefined) return () => {}
+    let done = false
+    const finished = (): boolean => done
+    let stopView = (): void => {}
+    let stopSessions = (): void => {}
+    const finish = (): void => {
+      if (finished()) return
+      done = true
+      stopView()
+      stopSessions()
+    }
+    const attempt = (): void => {
+      if (finished()) return
+      const sessions = this.sessions.list.getSnapshot()
+      if (sessions.phase !== 'ready') return
+      const state = this.view.getSnapshot()
+      if (targetSessionId !== undefined) {
+        const branded = SessionId(targetSessionId)
+        if (sessions.byId[branded] !== undefined) {
+          const root = rootSessionId(sessions, branded)
+          const ownerGroupId = state.customGroups.find(
+            group => state.customMembers[group.id]?.includes(root),
+          )?.id ?? (groupId !== undefined && state.customGroups.some(group => group.id === groupId) ? groupId : undefined)
+          if (ownerGroupId !== undefined && state.groupExpansion[ownerGroupId] !== true) {
+            this.view.actions.setGroupExpanded(ownerGroupId, true)
+          }
+          finish()
+          this.openSession(branded)
+          return
+        }
+        if (groupId === undefined) {
+          finish()
+          return
+        }
+      }
+      if (groupId === undefined) return
+      if (!state.customGroups.some(group => group.id === groupId)) return
+      if (state.groupExpansion[groupId] !== true) this.view.actions.setGroupExpanded(groupId, true)
+      const archived = new Set(this.workspaces.list.getSnapshot().archivedSessionIds)
+      const members = this.view.getSnapshot().customMembers[groupId] ?? []
+      const saved = this.selection.getSnapshot()
+      const savedId = saved.sessionId
+      const savedRoot = savedId === undefined ? undefined : rootSessionId(sessions, savedId)
+      const restoreSaved = savedId !== undefined && savedRoot !== undefined
+        && members.includes(savedRoot) && sessions.byId[savedId] !== undefined
+        && !archived.has(savedId) && !archived.has(savedRoot)
+      const first = members.find((id) => {
+        const branded = SessionId(id)
+        return sessions.byId[branded] !== undefined && !archived.has(branded)
+      })
+      finish()
+      if (restoreSaved) this.openSession(saved.subagentAddress ?? savedId)
+      else if (first !== undefined) this.openSession(SessionId(first))
+    }
+    attempt()
+    if (finished()) return () => {}
+    stopView = this.view.subscribe(attempt)
+    stopSessions = this.sessions.list.subscribe(attempt)
+    return finish
   }
 
   private prepareDraft(binding: SessionBinding, options: DraftInitializationOptions): void {
@@ -434,7 +750,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   async pinSession(sessionId: SessionId): Promise<void> {
     await this.workspaces.pinSession(sessionId)
     const { items, pinnedSessionIds, archivedSessionIds } = this.workspaces.list.getSnapshot()
-    this.view.pinSessionOrder(
+    this.view.actions.pinSessionOrder(
       sessionId,
       pinOrderAccounts(items, sessionId),
       pinOrderSource(items, this.sessions.list.getSnapshot(), { pinnedSessionIds, archivedSessionIds }),
@@ -506,7 +822,11 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   }
 
   private async restoreSelection(workspaces: WorkspaceSnapshot, sessions: SessionListState): Promise<void> {
-    const saved = this.selection.getSnapshot()
+    // Group or Session deep links restore through focusLaunchedGroup after lists arrive.
+    if (this.launch.groupId !== undefined || this.launch.sessionId !== undefined) return
+    // The templated home starts a blank in its Workspace.
+    const launchHome = this.launch.template === 'modellaunch'
+    const saved = launchHome ? {} : this.selection.getSnapshot()
     if (saved.subagentAddress !== undefined) {
       this.replaceMain(saved.subagentAddress, this.lifetime.signal, 'preserve')
       return
@@ -525,7 +845,9 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       && !workspaces.archivedSessionIds.includes(summary.id)) {
       sessionId = await this.restoreBlank(workspace.workspaceId, summary.id)
     }
-    let target = workspace?.workspaceId ?? recentWorkspace(workspaces.items, sessions.byId)
+    let target = workspace?.workspaceId
+      ?? (launchHome ? launchHomeWorkspace(workspaces.items) : undefined)
+      ?? recentWorkspace(workspaces.items, sessions.byId)
     if (target === undefined && workspaces.items.length === 0 && sessions.ids.length === 0) {
       const prepared = await this.initializeDefaultWorkspace(navigation)
       if (navigation.aborted) return
@@ -562,6 +884,10 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     this.recentViews.show(undefined)
     previous?.release()
     this.ctx.layout.selectPanel(null)
+    syncLaunchUrl({ sessionId: null, seq: null, file: null })
+    if (this.launch.sessionId !== undefined) {
+      this.launchState.set({ ...this.launch, sessionId: undefined })
+    }
   }
 
   private replaceMain(
@@ -596,8 +922,33 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     this.recentViews.show(reference.sessionId)
     previous?.release()
     if (panel === 'reveal') this.ctx.layout.selectPanel(null)
+    this.syncSessionToUrl(reference.sessionId)
   }
 
+  /**
+   * Mirror the active Session onto the page URL without clearing `seq=` or
+   * `file=` when landing on the Session that the URL already names.
+   */
+  private syncSessionToUrl(sessionId: SessionId): void {
+    const summary = this.sessions.list.getSnapshot().byId[sessionId]
+    const isTemplateHomeBlank = this.launch.template === 'modellaunch'
+      && this.launch.groupId === undefined
+      && (summary === undefined || summary.blank)
+    const nextUrlSessionId = isTemplateHomeBlank ? null : sessionId
+    const currentUrl = typeof window === 'undefined' ? this.launch : readWorkspaceLaunch(window.location.search)
+    const changedSession = (currentUrl.sessionId ?? null) !== nextUrlSessionId
+    if (changedSession) {
+      syncLaunchUrl({
+        sessionId: nextUrlSessionId,
+        seq: null,
+        file: null,
+      })
+    }
+    const nextStateSession = nextUrlSessionId ?? undefined
+    if (this.launch.sessionId !== nextStateSession) {
+      this.launchState.set({ ...this.launch, sessionId: nextStateSession })
+    }
+  }
 }
 
 /**
@@ -617,6 +968,61 @@ function creationFailureMessage(error: unknown): string {
   const refused = sessionCreateErrorOf(error)
   if (refused !== undefined) return `${refused.rpcError.code}: ${refused.rpcError.message}`
   return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * Local `YYMMDDHHmm` stamp of one instant, matching generated group directory
+ * names.
+ * @param now - instant to format.
+ * @returns the ten-digit stamp.
+ */
+function launchGroupStamp(now: Date): string {
+  return [now.getFullYear() % 100, now.getMonth() + 1, now.getDate(), now.getHours(), now.getMinutes()]
+    .map(part => String(part).padStart(2, '0'))
+    .join('')
+}
+
+/** The model-launch Workspace, so the templated home does not depend on recency. */
+function launchHomeWorkspace(workspaces: readonly WorkspaceView[]): WorkspaceId | undefined {
+  return workspaces.find(item => item.title === MODEL_LAUNCH_WORKSPACE_TITLE)?.workspaceId
+}
+
+/** First Workspace owning an unarchived member of `memberIds`, if any. */
+function groupWorkspace(
+  workspaces: readonly WorkspaceView[],
+  memberIds: readonly string[] | undefined,
+  archivedSessionIds: readonly SessionId[],
+): WorkspaceId | undefined {
+  if (memberIds === undefined || memberIds.length === 0) return undefined
+  const archived = new Set<string>(archivedSessionIds)
+  for (const id of memberIds) {
+    if (archived.has(id)) continue
+    const match = workspaces.find(item => item.sessionIds.includes(SessionId(id)))
+    if (match !== undefined) return match.workspaceId
+  }
+  return undefined
+}
+
+/** Resolve the active hand-made group summary on model-launch pages, or null otherwise. */
+function resolveLaunchedGroupInfo(
+  launch: WorkspaceLaunch,
+  groups: readonly { readonly id: string; readonly name: string; readonly creator?: string }[],
+): LaunchedGroupInfo | null {
+  if (launch.template !== 'modellaunch' || launch.groupId === undefined) return null
+  const match = groups.find(group => group.id === launch.groupId)
+  if (match === undefined) return null
+  return {
+    id: match.id,
+    name: match.name,
+    ...(match.creator === undefined ? {} : { creator: match.creator }),
+  }
+}
+
+/** Field equality keeping `launchGroupState` snapshots referentially stable. */
+function sameLaunchedGroupInfo(a: LaunchedGroupInfo | null, b: LaunchedGroupInfo | null): boolean {
+  if (a === b) return true
+  if (a === null || b === null) return false
+  return a.id === b.id && a.name === b.name && a.creator === b.creator
 }
 
 /** Stable tie-breaking follows Host Workspace order. */

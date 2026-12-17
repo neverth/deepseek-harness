@@ -24,6 +24,9 @@ function isCurrentDeployment(url: string): boolean {
 export type DeploymentSwitchProps = PropsRuntime<'sidebar.footer.action'> & PropsLocale<'personal'>
 
 export function DeploymentSwitch({ wide, t }: DeploymentSwitchProps) {
+  if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('template') === 'modellaunch') {
+    return null
+  }
   return (
     <div className={wide ? css.deployments : `${css.deployments} ${css.collapsed}`}>
       {DEPLOYMENTS.map(({ name, url }) => {

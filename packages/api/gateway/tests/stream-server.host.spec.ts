@@ -67,6 +67,23 @@ describe('Remote stream mux server carrier lifecycle', () => {
     await closed
   })
 
+  it('respects a custom maxMissedHeartbeats threshold before terminating an unresponsive socket', async () => {
+    const entry = await startMux(
+      async (_endpoint, _payload, _uplink, _peer, control) => waitForAbort(control.signal),
+      20, 262_144, true, undefined, 1_048_576, 4,
+    )
+    const client = await connect(entry.url)
+    const serverSocket = acceptedSocket(entry.mux)
+    serverSocket.removeAllListeners('pong')
+    const terminated = vi.spyOn(serverSocket, 'terminate')
+    const closed = once(client, 'close')
+
+    await pings(client, 4)
+    expect(terminated).not.toHaveBeenCalled()
+    await vi.waitFor(() => { expect(terminated).toHaveBeenCalledOnce() })
+    await closed
+  })
+
   it('counts inbound frames as liveness while Pong is delayed', async () => {
     const entry = await startMux(async (_endpoint, _payload, _uplink, _peer, control) => waitForAbort(control.signal), 20)
     const client = await connect(entry.url, false)
@@ -854,10 +871,12 @@ async function startMux(
   compression = true,
   peer?: PeerScope,
   streamOutboxBytes = 1_048_576,
+  maxMissedHeartbeats?: number,
 ): Promise<RunningMux> {
   const admitted = peer ?? await fixturePeer()
   const mux = new RemoteStreamMuxServer(open, mapFailure, {
     heartbeatIntervalMs,
+    ...(maxMissedHeartbeats === undefined ? {} : { maxMissedHeartbeats }),
     streamInboxBytes,
     streamOutboxBytes,
     compression,

@@ -3,14 +3,16 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
-  NodeKey, RenderEntry,
+  GroupKey, NodeKey, RenderEntry,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { InboxState } from '@deepseek-ai/dsh-agent/types'
 import type { PendingSubmission } from '@deepseek-ai/dsh-api-session-controller/client'
 import {
   Button, FenceCodeBlock, IconChevronDownOutlineRegular, MarkdownDelegateProvider, Modal,
+  readWorkspaceLaunch, syncLaunchUrl,
   type MarkdownDelegateFenceInfo, type MarkdownMenuTarget,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { SessionSeq } from '@deepseek-ai/dsh-session/types'
 import { isAtOrOutside } from '../contract/group-tree.ts'
 import type { ChatFlowHookContext, ChatViewSlotProps, OpenFileOptions } from '../contract/slots.ts'
 import type { ChatSnapshot } from '../contract/snapshot.ts'
@@ -81,6 +83,7 @@ export function ChatView({
     }
   }), [getTriggerProps, resolveFilePath, sessionId])
   const order = useChat(s => s.order)
+  const groupedView = useConversation(snapshot => snapshot.views.grouped('chat'))
   const groupedEntries = useConversation(snapshot => snapshot.views.grouped('chat')?.entries)
   const entries = useMemo<readonly RenderEntry[]>(() => groupedEntries
     ?? order.map(key => ({ kind: 'node', key: key as NodeKey })), [groupedEntries, order])
@@ -223,16 +226,81 @@ export function ChatView({
   const latestSteering = pendingInputs.findLast(item => 'source' in item)
   const steeringId = latestSteering?.source.kind === 'user' && 'rpcId' in latestSteering.source
     ? latestSteering.source.rpcId : latestSteering?.id ?? null
+  const [initialSeq] = useState<SessionSeq | null>(() => {
+    if (typeof window === 'undefined') return null
+    const launch = readWorkspaceLaunch(window.location.search)
+    if (launch.seq === undefined) return null
+    if (launch.sessionId !== undefined && launch.sessionId !== sessionId) return null
+    return SessionSeq(launch.seq)
+  })
+  const resolveSeqAnchor = useCallback((targetSeq: SessionSeq): string | null => {
+    // Prefer matching a top-level render entry so collapsed process groups resolve to their visible header anchor.
+    for (const entry of entries) {
+      if (entry.kind === 'node') {
+        const node = nodeStore.get(entry.key)
+        if (node !== undefined && node.anchorSeq >= targetSeq) return entry.key
+      } else {
+        const group = groupedView?.groupSource(entry.key)?.getSnapshot()
+        const members = group?.members ?? []
+        for (const member of members) {
+          const node = nodeStore.get(member.key)
+          if (node !== undefined && node.anchorSeq >= targetSeq) {
+            return `group:${entry.key}`
+          }
+        }
+      }
+    }
+    for (const key of order) {
+      const node = nodeStore.get(key)
+      if (node !== undefined && node.anchorSeq >= targetSeq) return key
+    }
+    return order.at(-1) ?? null
+  }, [entries, groupedView, nodeStore, order])
+  const resolveAnchorSeq = useCallback((anchorKey: string): number | undefined => {
+    const direct = nodeStore.get(anchorKey)?.anchorSeq
+    if (direct !== undefined) return direct
+    if (anchorKey.startsWith('group:')) {
+      const groupKey = anchorKey.slice('group:'.length) as GroupKey
+      const firstMember = groupedView?.groupSource(groupKey)?.getSnapshot()?.members[0]
+      if (firstMember !== undefined) return nodeStore.get(firstMember.key)?.anchorSeq
+      return undefined
+    }
+    if (anchorKey.startsWith('[')) {
+      try {
+        const parsed: unknown = JSON.parse(anchorKey)
+        if (Array.isArray(parsed) && typeof parsed[0] === 'string') {
+          return nodeStore.get(parsed[0])?.anchorSeq
+        }
+      } catch (_error: unknown) {
+        return undefined
+      }
+    }
+    return undefined
+  }, [groupedView, nodeStore])
+  const onCommittedAnchor = useCallback((sample: { readonly followingTail: boolean; readonly anchorKey: string | null }) => {
+    if (typeof window === 'undefined') return
+    const currentUrl = readWorkspaceLaunch(window.location.search)
+    if (currentUrl.sessionId !== sessionId) return
+    if (sample.followingTail) {
+      syncLaunchUrl({ seq: null })
+      return
+    }
+    if (sample.anchorKey === null) return
+    const seq = resolveAnchorSeq(sample.anchorKey)
+    if (seq !== undefined) syncLaunchUrl({ seq })
+  }, [resolveAnchorSeq, sessionId])
   const scroll = useChatScroll({
     isOpen: openState === 'open',
     order, firstSeq, lastKey, running, loadingOlder, historyLoadStatus, hasMore, chatScroll,
-    loadOlder, consumeOlder, loadThrough, deferCompletedTurns,
+    loadOlder, consumeOlder, loadThrough, resolveSeqAnchor, deferCompletedTurns,
     lastIsUser: lastKey !== null && nodeStore.get(lastKey)?.kind === 'user',
     steeringId,
     submissionId: visibleSubmissions.at(-1)?.requestId ?? null,
     submissionSteers: visibleSubmissions.at(-1)?.placement === 'steering',
     loadedTurns: turnNavigationItems,
     transcriptView,
+    initialSeq,
+    onCommittedAnchor,
   })
   const { listRef } = scroll
   const focusTranscript = useCallback(() => { listRef.current?.focus({ preventScroll: true }) }, [listRef])

@@ -143,6 +143,27 @@ export type { ImageLightboxLabels } from './ImageLightbox.tsx'
 export { QuotePreview } from './QuotePreview.tsx'
 export type { QuotePreviewProps, QuotePreviewRemoval, QuoteSummary } from './QuotePreview.tsx'
 export { formatQuoteText } from './markdown/quote-text.ts'
+export {
+  LAUNCH_GROUP_MESSAGE_TYPE, LAUNCH_LOCATION_MESSAGE_TYPE, NO_WORKSPACE_LAUNCH, readWorkspaceLaunch, syncLaunchUrl,
+  usesModelLaunchTemplate,
+} from './launch.ts'
+export type { LaunchUrlPatch, WorkspaceLaunch, WorkspaceLaunchTemplate } from './launch.ts'
+export {
+  MODEL_LAUNCH_ACTOR_MAX_CHARS,
+  MODEL_LAUNCH_ACTOR_STORAGE_KEY,
+  createModelLaunchActorSource,
+  isTrustedActorOrigin,
+  normalizeModelLaunchActor,
+  readModelLaunchActor,
+  validateModelLaunchActor,
+  writeModelLaunchActor,
+} from './actor.ts'
+export type {
+  ActorStorageReader,
+  ActorStorageWriter,
+  ActorValidationResult,
+  ModelLaunchActorSource,
+} from './actor.ts'
 
 export type { MarkdownMenuTarget } from './markdown/MarkdownDelegate.tsx'
 

@@ -15,9 +15,7 @@ import type { SessionPendingInteraction } from '@deepseek-ai/dsh-client-ui-sessi
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
-import type {
-  DirectoryFlowOwnerProps, WorkspaceActionRequest, WorkspaceBrowserProps, WorkspaceHeaderActionOwnerProps,
-} from '../src/client/contract/slots.ts'
+import type { DirectoryFlowOwnerProps, WorkspaceActionRequest, WorkspaceBrowserProps } from '../src/client/contract/slots.ts'
 import { createWorkspaceShortcutControls } from '../src/client/shortcuts.ts'
 import { createWorkspaceViewStore, FLAT_SESSION_ORDER_KEY } from '../src/client/stores.ts'
 import { UNGROUPED_KEY } from '../src/client/tree.ts'
@@ -132,6 +130,7 @@ function mount(overrides: Partial<WorkspaceBrowserProps> = {}) {
     closeAddWorkspace: controls.closeAdd,
     setDirectoryBusy: controls.directoryBusy,
     requestSessionRename: controls.rename,
+    acknowledgeCompletion: vi.fn(),
     wide: true,
     expandSidebar: vi.fn(),
     useSessions: hook(sessionState([])),
@@ -156,8 +155,17 @@ function mount(overrides: Partial<WorkspaceBrowserProps> = {}) {
     unarchiveSession: vi.fn(async () => {}),
     insertWorkspaceBefore: vi.fn(async () => {}),
     createWorkspace: vi.fn(async () => workspace('created', [])),
+    // Hand-made groups are browser-local: the injected callbacks are the store
+    // writes, so the fixture wires them the way the plugin does.
+    createCustomGroup: (name: string) => { store.actions.createCustomGroup(name) },
+    renameCustomGroup: (groupId: string, name: string) => { store.actions.renameCustomGroup(groupId, name) },
+    deleteCustomGroup: (groupId: string) => { store.actions.deleteCustomGroup(groupId) },
     useDirectoryFlow: bindSnapshotSelector({ getSnapshot: () => true, subscribe: () => () => {} }),
     useHeaderActionCount: select => select(0),
+    useLaunch: selector => selector({ groupId: undefined, template: undefined }),
+    useOnlyMine: selector => selector(false),
+    useActor: selector => selector(undefined),
+    setOnlyMine: vi.fn(),
     useHostInfo: selector => selector({ home: undefined, isLoopback: true }),
     renderSlot: renderDirectoryFlowOnly,
     renderFactorySlot: renderMenuButton,
@@ -225,7 +233,7 @@ describe('WorkspaceBrowser', () => {
     preferences.actions.setSessionOrder(FLAT_SESSION_ORDER_KEY, ['older', 'newer'], {})
     preferences.actions.setGroupExpanded(account, true)
     preferences.actions.setGroupExpanded(UNGROUPED_KEY, true)
-    localStorage.setItem('dsh.workspace.view.v5', JSON.stringify({ ...preferences.getSnapshot(), orderBy: 'updated' }))
+    localStorage.setItem('dsh.workspace.view.v6', JSON.stringify({ ...preferences.getSnapshot(), orderBy: 'updated' }))
     const b = mount({
       useSessions: hook(sessionState([summary('newer', 100)])),
       useWorkspaces: hook(workspaceState(mode === 'ungrouped' ? [] : [workspace(account, ['older', 'newer'])])),
@@ -479,26 +487,35 @@ describe('WorkspaceBrowser', () => {
 
   it('drops the obsolete timestamp ledger from persisted viewing state', async () => {
     localStorage.clear()
-    localStorage.setItem('dsh.workspace.view.v5', JSON.stringify({
+    localStorage.setItem('dsh.workspace.view.v6', JSON.stringify({
       groupBy: 'workspace',
       orderBy: 'manual',
       groupExpansion: {},
       sessionOrderByAccount: {},
+      customGroups: [],
+      customMembers: {},
+      customGroupSeq: 0,
       sessionUpdatedAtByAccount: { alpha: { old: 10 } },
     }))
     mount()
     await waitFor(() => {
-      const persisted = JSON.parse(localStorage.getItem('dsh.workspace.view.v5') ?? '{}') as Record<string, unknown>
+      const persisted = JSON.parse(localStorage.getItem('dsh.workspace.view.v6') ?? '{}') as Record<string, unknown>
       expect(persisted).not.toHaveProperty('sessionUpdatedAtByAccount')
     })
   })
 
-  it('hides archived Sessions when a persisted v5 view has no archived filter', () => {
-    const key = 'dsh.workspace.view.v5'
+  it('hides archived Sessions when a persisted view has no archived filter', () => {
+    const key = 'dsh.workspace.view.v6'
     const previous = localStorage.getItem(key)
     try {
       localStorage.setItem(key, JSON.stringify({
-        groupBy: 'workspace', orderBy: 'manual', groupExpansion: { alpha: true }, sessionOrderByAccount: {},
+        groupBy: 'workspace',
+        orderBy: 'manual',
+        groupExpansion: { alpha: true },
+        sessionOrderByAccount: {},
+        customGroups: [],
+        customMembers: {},
+        customGroupSeq: 0,
       }))
       const b = mount({
         useSessions: hook(sessionState([summary('alive', 2), summary('gone', 1)])),
@@ -533,7 +550,7 @@ describe('WorkspaceBrowser', () => {
     expect(screen.getByText('分组方式')).toBeTruthy() // the menu heading label
     expect(screen.getAllByRole('separator')).toHaveLength(2)
     expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual([
-      '按工作区', '按工作区树', '单列表', '手动排序', '最近更新', '隐藏已归档', '全部对话（显示已归档）', '仅显示已归档',
+      '按工作区', '按工作区树', '单列表', '自定义分组', '手动排序', '最近更新', '隐藏已归档', '全部对话（显示已归档）', '仅显示已归档',
     ])
     expect(screen.getByRole('menuitem', { name: '按工作区' }).querySelector('svg')).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: '手动排序' }).querySelector('svg')).toBeTruthy()
@@ -749,6 +766,7 @@ describe('WorkspaceBrowser', () => {
     })
     fireEvent.dragStart(one, { dataTransfer: dragData() })
     fireDrag(three, 'drop', 180)
+    dragEnd(one)
     expect(b.store.getSnapshot().sessionOrderByAccount[FLAT_SESSION_ORDER_KEY])
       .toEqual(['two', 'three', 'one'])
 
@@ -760,11 +778,26 @@ describe('WorkspaceBrowser', () => {
       ])
       expect(b.store.getSnapshot().sessionOrderByAccount).toEqual({})
     })
+    const recentOne = screen.getByText('one').closest('[role="treeitem"]') as HTMLElement
+    const recentThree = screen.getByText('three').closest('[role="treeitem"]') as HTMLElement
+    expect(recentOne.draggable).toBe(false)
+    expect(recentThree.draggable).toBe(false)
+    fireEvent.dragStart(recentOne, { dataTransfer: dragData() })
+    fireDrag(recentThree, 'drop', 180)
+    expect(b.store.getSnapshot()).toMatchObject({ orderBy: 'updated', sessionOrderByAccount: {} })
 
     fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '手动排序' }))
-    fireEvent.dragStart(one, { dataTransfer: dragData() })
-    fireDrag(three, 'drop', 180)
+    const manualOne = screen.getByText('one').closest('[role="treeitem"]') as HTMLElement
+    const manualThree = screen.getByText('three').closest('[role="treeitem"]') as HTMLElement
+    expect(manualOne.draggable).toBe(true)
+    expect(manualThree.draggable).toBe(true)
+    manualThree.getBoundingClientRect = () => ({
+      top: 150, bottom: 184, left: 0, right: 200, width: 200, height: 34,
+      x: 0, y: 150, toJSON: () => ({}),
+    })
+    fireEvent.dragStart(manualOne, { dataTransfer: dragData() })
+    fireDrag(manualThree, 'drop', 180)
     b.view.unmount()
 
     const restored = mount({ useSessions: hook(sessions), useWorkspaces: hook(workspaces) })
@@ -775,6 +808,37 @@ describe('WorkspaceBrowser', () => {
       expect.stringContaining('three'),
       expect.stringContaining('one'),
     ])
+  })
+
+  it('auto-scrolls the list while a row drag reaches an edge', async () => {
+    const sessions = sessionState([summary('one', 3), summary('two', 2), summary('three', 1)])
+    mount({
+      useSessions: hook(sessions),
+      useWorkspaces: hook(workspaceState([workspace('alpha', ['one'])])),
+    })
+    fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '单列表' }))
+    const one = screen.getByText('one').closest('[role="treeitem"]') as HTMLElement
+    fireEvent.dragStart(one, { dataTransfer: dragData() })
+
+    // A scrollable ancestor stands in for the sidebar's list seat: jsdom lays
+    // nothing out, so the scroller geometry is stated directly.
+    const seat = one.closest('[role="tree"]')!.parentElement!
+    seat.style.overflowY = 'auto'
+    Object.defineProperty(seat, 'scrollHeight', { configurable: true, value: 1000 })
+    Object.defineProperty(seat, 'clientHeight', { configurable: true, value: 200 })
+    seat.getBoundingClientRect = () => ({
+      top: 0, bottom: 200, left: 0, right: 200, width: 200, height: 200,
+      x: 0, y: 0, toJSON: () => ({}),
+    })
+
+    fireDrag(one, 'dragOver', 195)
+    await waitFor(() => { expect(seat.scrollTop).toBeGreaterThan(0) })
+    const travelled = seat.scrollTop
+
+    fireDrag(one, 'dragOver', 2)
+    await waitFor(() => { expect(seat.scrollTop).toBeLessThan(travelled) })
+    dragEnd(one)
   })
 
   it('expands a group on click and opens a session row', () => {
@@ -837,18 +901,19 @@ describe('WorkspaceBrowser', () => {
     expect(rendered).toHaveBeenCalledWith('sidebar.workspaces.session.row.action', owner)
   })
 
-  it('shows five sessions by default and clears transient show-all when the Workspace collapses', () => {
+  it('shows three sessions by default and clears transient show-all when the Workspace collapses', () => {
     const items = Array.from({ length: 7 }, (_, index) => summary(`session-${index + 1}`, 7 - index))
     const b = mount({
       useSessions: hook(sessionState(items)),
       useWorkspaces: hook(workspaceState([workspace('alpha', items.map(item => item.id))])),
     })
     fireEvent.click(screen.getByText('alpha'))
-    for (const item of items.slice(0, 5)) expect(screen.getByText(item.displayTitle)).toBeTruthy()
-    expect(screen.queryByText('session-6')).toBeNull()
-    expect(screen.queryByText('session-7')).toBeNull()
+    for (const item of items.slice(0, 3)) expect(screen.getByText(item.displayTitle)).toBeTruthy()
+    for (const hidden of ['session-4', 'session-5', 'session-6', 'session-7']) {
+      expect(screen.queryByText(hidden)).toBeNull()
+    }
 
-    fireEvent.click(screen.getByRole('button', { name: '展开其余 2 个会话' }))
+    fireEvent.click(screen.getByRole('button', { name: '展开其余 4 个会话' }))
     expect(screen.getByText('session-6')).toBeTruthy()
     expect(screen.getByText('session-7')).toBeTruthy()
     expect(screen.getByRole('button', { name: '收起' })).toBeTruthy()
@@ -858,7 +923,7 @@ describe('WorkspaceBrowser', () => {
     fireEvent.click(screen.getByText('alpha'))
     expect(b.store.getSnapshot().groupExpansion).toEqual({ alpha: true })
     expect(screen.queryByText('session-6')).toBeNull()
-    expect(screen.getByRole('button', { name: '展开其余 2 个会话' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '展开其余 4 个会话' })).toBeTruthy()
   })
 
   it('raises the watermark to the last attention row and keeps it after the attention ends', () => {
@@ -869,14 +934,16 @@ describe('WorkspaceBrowser', () => {
     })
     const status = (id: string, value: Partial<SessionStatus>) =>
       hook<SessionStatusSnapshot>(new Map([[sid(id), {
-        running: false, pendingInteraction: undefined, completionUnread: false, completionFailed: false, ...value,
+        running: false, pendingInteraction: undefined,
+        completionUnread: false, completionPendingAck: false, completionFailed: false,
+        ...value,
       }]]))
     const expectVisible = (count: number) => {
       expect(screen.getAllByRole('treeitem').map(row => within(row).getByText(/^(alpha|session-\d+)$/u).textContent))
         .toEqual(['alpha', ...items.slice(0, count).map(item => item.displayTitle)])
     }
     fireEvent.click(screen.getByText('alpha'))
-    expectVisible(5)
+    expectVisible(3)
     rerender(b, { useSessionStatus: status('session-9', { running: true }) })
     expectVisible(9)
     expect(screen.getByRole('button', { name: '展开其余 3 个会话' })).toBeTruthy()
@@ -885,17 +952,19 @@ describe('WorkspaceBrowser', () => {
 
     fireEvent.click(screen.getByText('alpha'))
     fireEvent.click(screen.getByText('alpha'))
-    expectVisible(5)
+    expectVisible(3)
     rerender(b, { useSessionStatus: status('session-7', {
       pendingInteraction: { key: 'question:1', kind: 'plan-review', sessionId: sid('session-7') } as SessionPendingInteraction,
     }) })
     expectVisible(7)
     rerender(b, { useSessionStatus: status('session-8', { completionUnread: true, completionFailed: false }) })
     expectVisible(8)
-    fireEvent.click(screen.getByRole('button', { name: '展开其余 4 个会话' }))
+    rerender(b, { useSessionStatus: status('session-10', { completionPendingAck: true }) })
+    expectVisible(10)
+    fireEvent.click(screen.getByRole('button', { name: '展开其余 2 个会话' }))
     expectVisible(12)
     fireEvent.click(screen.getByRole('button', { name: '收起' }))
-    expectVisible(8)
+    expectVisible(10)
   })
 
   it('keeps the raised row count, not the Session, when a new Session pushes it down', () => {
@@ -906,7 +975,7 @@ describe('WorkspaceBrowser', () => {
     })
     fireEvent.click(screen.getByText('alpha'))
     const running = (value: boolean) => hook<SessionStatusSnapshot>(new Map([[sid('session-9'), {
-      running: value, pendingInteraction: undefined, completionUnread: false, completionFailed: false,
+      running: value, pendingInteraction: undefined, completionUnread: false, completionPendingAck: false, completionFailed: false,
     }]]))
     rerender(b, { useSessionStatus: running(true) })
     rerender(b, { useSessionStatus: running(false) })
@@ -929,29 +998,37 @@ describe('WorkspaceBrowser', () => {
     })
     fireEvent.click(screen.getByText('alpha'))
     const running = (...ids: string[]) => hook<SessionStatusSnapshot>(new Map(ids.map(id => [sid(id), {
-      running: true, pendingInteraction: undefined, completionUnread: false, completionFailed: false,
+      running: true, pendingInteraction: undefined, completionUnread: false, completionPendingAck: false, completionFailed: false,
     }])))
     rerender(b, {
       useSessions: hook(sessionState(items, { main: sid('session-53') })),
       useSessionStatus: hook<SessionStatusSnapshot>(new Map([
-        [sid('session-55'), { running: true, pendingInteraction: undefined, completionUnread: false, completionFailed: false }],
-        [sid('session-56'), { running: false, pendingInteraction: undefined, completionUnread: true, completionFailed: false }],
+        [sid('session-55'), {
+          running: true, pendingInteraction: undefined, completionUnread: false, completionPendingAck: false, completionFailed: false,
+        }],
+        [sid('session-56'), {
+          running: false, pendingInteraction: undefined, completionUnread: true, completionPendingAck: false, completionFailed: false,
+        }],
         [sid('session-57'), {
-          running: false, completionUnread: false, completionFailed: false,
+          running: false, completionUnread: false, completionPendingAck: false, completionFailed: false,
           pendingInteraction: { key: 'question:1', kind: 'question', sessionId: sid('session-57') } as SessionPendingInteraction,
+        }],
+        [sid('session-58'), {
+          running: false, pendingInteraction: undefined, completionUnread: false, completionPendingAck: true, completionFailed: false,
         }],
       ])),
     })
     expect(screen.queryByText('session-6')).toBeNull()
-    for (const id of ['session-53', 'session-55', 'session-56', 'session-57']) expect(screen.queryByText(id)).toBeNull()
+    for (const id of ['session-53', 'session-55', 'session-57']) expect(screen.queryByText(id)).toBeNull()
+    // Completion reminders stay visible past the automatic maximum in either lifecycle state.
+    for (const id of ['session-56', 'session-58']) expect(screen.getByText(id)).toBeTruthy()
     rerender(b, { useSessionStatus: running('session-50', 'session-55') })
     expect(screen.getByText('session-50')).toBeTruthy()
     expect(screen.queryByText('session-51')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '展开其余 10 个会话' }))
-    expect(screen.getByText('session-55')).toBeTruthy()
-    expect(screen.queryByText('session-56')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '展开其余 5 个会话' }))
-    expect(screen.getByText('session-60')).toBeTruthy()
+    for (const id of ['session-55', 'session-56', 'session-57', 'session-60']) {
+      expect(screen.getByText(id)).toBeTruthy()
+    }
   })
 
   it('selects the parent row while the main view shows its subagent Session', () => {
@@ -990,7 +1067,7 @@ describe('WorkspaceBrowser', () => {
     expect(screen.getByRole('button', { name: '展开其余 1 个会话' })).toBeTruthy()
   })
 
-  it.each([false, true])('expands 17 ordinary sessions five at a time and resets after the final partial batch (blank: %s)', (withBlank) => {
+  it.each([false, true])('reveals every row on one Show more press and folds back to the limit (blank: %s)', (withBlank) => {
     const ordinary = Array.from({ length: 17 }, (_, index) => summary(`session-${index + 1}`, 17 - index))
     const blank = summary('blank', 18, { blank: true })
     const items = withBlank ? [blank, ...ordinary] : ordinary
@@ -1006,34 +1083,20 @@ describe('WorkspaceBrowser', () => {
       expect(screen.getAllByRole('treeitem')).toHaveLength(count + 1 + Number(withBlank))
       expect(screen.queryByText('新会话') !== null).toBe(withBlank)
     }
-    expectVisible(5)
-    const labels: string[] = []
-    for (const [remaining, visible] of [[12, 10], [7, 15], [2, 17]] as const) {
-      const overflow = screen.getByRole('button', { name: `展开其余 ${remaining} 个会话` })
-      labels.push(overflow.textContent ?? '')
-      expect(screen.queryByRole('button', { name: '收起' })).toBeNull()
-      fireEvent.click(overflow)
-      expectVisible(visible)
-    }
+    expectVisible(3)
+    const overflow = screen.getByRole('button', { name: '展开其余 14 个会话' })
+    expect(overflow.textContent).toBe('展开其余 14 个会话')
+    expect(screen.queryByRole('button', { name: '收起' })).toBeNull()
+    fireEvent.click(overflow)
+    // The label states what the limit hides, and one press shows all of it.
+    expectVisible(17)
     expect(screen.queryByRole('button', { name: /展开其余/ })).toBeNull()
-    const collapse = screen.getByRole('button', { name: '收起' })
-    labels.push(collapse.textContent ?? '')
-    expect(labels).toMatchInlineSnapshot(`
-      [
-        "展开其余 12 个会话",
-        "展开其余 7 个会话",
-        "展开其余 2 个会话",
-        "收起",
-      ]
-    `)
-    fireEvent.click(collapse)
-    expectVisible(5)
-    fireEvent.click(screen.getByRole('button', { name: '展开其余 12 个会话' }))
-    expectVisible(10)
-    expect(screen.getByRole('button', { name: '展开其余 7 个会话' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '收起' }))
+    expectVisible(3)
+    expect(screen.getByRole('button', { name: '展开其余 14 个会话' })).toBeTruthy()
   })
 
-  it('keeps each Workspace batch limit independent when another Workspace expands or collapses', () => {
+  it('keeps each Workspace row limit independent when another Workspace expands or collapses', () => {
     const alpha = Array.from({ length: 17 }, (_, index) => summary(`alpha-${index + 1}`, 17 - index))
     const beta = Array.from({ length: 11 }, (_, index) => summary(`beta-${index + 1}`, 11 - index))
     mount({
@@ -1045,27 +1108,24 @@ describe('WorkspaceBrowser', () => {
     })
     fireEvent.click(screen.getByText('alpha'))
     fireEvent.click(screen.getByText('beta'))
-    fireEvent.click(screen.getByRole('button', { name: '展开其余 12 个会话' }))
-    expect(screen.getByText('alpha-10')).toBeTruthy()
-    expect(screen.queryByText('alpha-11')).toBeNull()
-    expect(screen.queryByText('beta-6')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '展开其余 6 个会话' }))
-    expect(screen.getByText('beta-10')).toBeTruthy()
-    expect(screen.queryByText('beta-11')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '展开其余 14 个会话' }))
+    expect(screen.getByText('alpha-17')).toBeTruthy()
+    expect(screen.queryByText('beta-4')).toBeNull()
+    expect(screen.getByRole('button', { name: '展开其余 8 个会话' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '展开其余 8 个会话' }))
+    expect(screen.getByText('beta-11')).toBeTruthy()
     fireEvent.click(screen.getByText('alpha'))
     fireEvent.click(screen.getByText('alpha'))
-    expect(screen.queryByText('alpha-6')).toBeNull()
-    expect(screen.getByRole('button', { name: '展开其余 12 个会话' })).toBeTruthy()
-    expect(screen.getByText('beta-10')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: '展开其余 1 个会话' }))
+    expect(screen.queryByText('alpha-4')).toBeNull()
+    expect(screen.getByRole('button', { name: '展开其余 14 个会话' })).toBeTruthy()
     expect(screen.getByText('beta-11')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '收起' }))
-    expect(screen.queryByText('beta-6')).toBeNull()
-    expect(screen.getByRole('button', { name: '展开其余 6 个会话' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: '展开其余 12 个会话' })).toBeTruthy()
+    expect(screen.queryByText('beta-4')).toBeNull()
+    expect(screen.getByRole('button', { name: '展开其余 8 个会话' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '展开其余 14 个会话' })).toBeTruthy()
   })
 
-  it('keeps the blank New Session outside the five-row folding quota', () => {
+  it('keeps the blank New Session outside the folding quota', () => {
     const ordinary = Array.from({ length: 6 }, (_, index) => summary(`session-${index + 1}`, 6 - index))
     const blank = summary('blank', 7, { blank: true })
     const b = mount({
@@ -1073,11 +1133,11 @@ describe('WorkspaceBrowser', () => {
       useWorkspaces: hook(workspaceState([workspace('alpha', [blank.id, ...ordinary.map(item => item.id)])])),
     })
     expect(screen.getByText('新会话')).toBeTruthy()
-    for (const item of ordinary.slice(0, 5)) expect(screen.getByText(item.displayTitle)).toBeTruthy()
-    expect(screen.queryByText('session-6')).toBeNull()
-    expect(screen.getByRole('button', { name: '展开其余 1 个会话' })).toBeTruthy()
+    for (const item of ordinary.slice(0, 3)) expect(screen.getByText(item.displayTitle)).toBeTruthy()
+    for (const hidden of ['session-4', 'session-5', 'session-6']) expect(screen.queryByText(hidden)).toBeNull()
+    expect(screen.getByRole('button', { name: '展开其余 3 个会话' })).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('button', { name: '展开其余 1 个会话' }))
+    fireEvent.click(screen.getByRole('button', { name: '展开其余 3 个会话' }))
     expect(screen.getByText('session-6')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '收起' }))
     expect(screen.queryByText('session-6')).toBeNull()
@@ -1087,7 +1147,7 @@ describe('WorkspaceBrowser', () => {
     })
     expect(screen.getByText('blank')).toBeTruthy()
     expect(screen.queryByText('session-5')).toBeNull()
-    expect(screen.getByRole('button', { name: '展开其余 2 个会话' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '展开其余 4 个会话' })).toBeTruthy()
   })
 
   it('pins the blank while collapsed drags keep an ordinary source visible', async () => {
@@ -1112,24 +1172,24 @@ describe('WorkspaceBrowser', () => {
       top: 200, bottom: 234, left: 0, right: 200, width: 200, height: 34,
       x: 0, y: 200, toJSON: () => ({}),
     })
-    const session5 = screen.getByText('session-5').closest('[role="treeitem"]') as HTMLElement
-    fireEvent.dragStart(session5, { dataTransfer: dragData() })
+    const session3 = screen.getByText('session-3').closest('[role="treeitem"]') as HTMLElement
+    fireEvent.dragStart(session3, { dataTransfer: dragData() })
     fireDrag(blankRow, 'drop', 205)
-    dragEnd(session5)
+    dragEnd(session3)
     expect(b.store.getSnapshot().sessionOrderByAccount.alpha)
-      .toEqual(['blank', 'session-5', 'session-1', 'session-2', 'session-3', 'session-4', 'session-6'])
-    expect(screen.getByText('session-5')).toBeTruthy()
-    expect(screen.queryByText('session-6')).toBeNull()
+      .toEqual(['blank', 'session-3', 'session-1', 'session-2', 'session-4', 'session-5', 'session-6'])
+    expect(screen.getByText('session-3')).toBeTruthy()
+    expect(screen.queryByText('session-4')).toBeNull()
   })
 
-  it('reorders a newly exposed batch row while preserving the blank and hidden tail', () => {
+  it('reorders a row the expansion revealed while keeping the blank pinned', () => {
     const ordinary = Array.from({ length: 12 }, (_, index) => summary(`session-${index + 1}`, 12 - index))
     const blank = summary('blank', 13, { blank: true })
     const b = mount({
       useSessions: hook(sessionState([blank, ...ordinary], { main: blank.id })),
       useWorkspaces: hook(workspaceState([workspace('alpha', [blank.id, ...ordinary.map(item => item.id)])])),
     })
-    fireEvent.click(screen.getByRole('button', { name: '展开其余 7 个会话' }))
+    fireEvent.click(screen.getByRole('button', { name: '展开其余 9 个会话' }))
     const source = screen.getByText('session-10').closest('[role="treeitem"]') as HTMLElement
     const target = screen.getByText('session-6').closest('[role="treeitem"]') as HTMLElement
     target.getBoundingClientRect = () => ({
@@ -1145,14 +1205,12 @@ describe('WorkspaceBrowser', () => {
     ])
     expect(screen.getAllByRole('treeitem').slice(1).map(row => row.querySelector('[class*="title"]')?.textContent)).toEqual([
       '新会话', 'session-1', 'session-2', 'session-3', 'session-4', 'session-5',
-      'session-10', 'session-6', 'session-7', 'session-8', 'session-9',
+      'session-10', 'session-6', 'session-7', 'session-8', 'session-9', 'session-11', 'session-12',
     ])
-    expect(screen.queryByText('session-11')).toBeNull()
-    expect(screen.queryByText('session-12')).toBeNull()
-    expect(screen.getByRole('button', { name: '展开其余 2 个会话' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '收起' })).toBeTruthy()
   })
 
-  it('discards manual positions on recency selection and switches to Manual on drag', async () => {
+  it('disables grouped Session drag under Last updated and reorders after Manual selection', async () => {
     const initial = sessionState([summary('one', 3), summary('two', 2)])
     const b = mount({
       useSessions: hook(initial),
@@ -1168,19 +1226,23 @@ describe('WorkspaceBrowser', () => {
     })
 
     const [one, two] = screen.getAllByRole('treeitem').slice(1) as [HTMLElement, HTMLElement]
+    expect(one.draggable).toBe(false)
+    expect(two.draggable).toBe(false)
     two.getBoundingClientRect = () => ({
       top: 150, bottom: 184, left: 0, right: 200, width: 200, height: 34, x: 0, y: 150, toJSON: () => ({}),
     })
     fireEvent.dragStart(one, { dataTransfer: dragData() })
-    fireDrag(one, 'drop', 180)
-    expect(b.store.getSnapshot().orderBy).toBe('updated')
-    fireEvent.dragStart(one, { dataTransfer: dragData() })
     fireDrag(two, 'drop', 180)
-    expect(b.store.getSnapshot().orderBy).toBe('manual')
-    expect(b.store.getSnapshot().sessionOrderByAccount.alpha).toEqual(['two', 'one'])
+    expect(b.store.getSnapshot().orderBy).toBe('updated')
+    expect(b.store.getSnapshot().sessionOrderByAccount).toEqual({})
 
     fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
     fireEvent.click(screen.getByRole('menuitem', { name: '手动排序' }))
+    expect(one.draggable).toBe(true)
+    expect(two.draggable).toBe(true)
+    fireEvent.dragStart(one, { dataTransfer: dragData() })
+    fireDrag(two, 'drop', 180)
+    expect(b.store.getSnapshot().sessionOrderByAccount.alpha).toEqual(['two', 'one'])
     expect(screen.getAllByRole('treeitem').slice(1)[0]?.textContent).toContain('two')
 
     const updated = sessionState([summary('one', 4), summary('two', 2)])
@@ -1250,6 +1312,12 @@ describe('WorkspaceBrowser', () => {
       const names = () => screen.getAllByRole('treeitem')
         .filter(row => row.getAttribute('aria-expanded') === null)
         .map(row => row.querySelector('[class*="title"]')?.textContent)
+      // The single-list view renders every row; a grouped section shows its
+      // window, so reveal the tail once before the drags address every saved row.
+      if (mode !== 'flat') {
+        expect(names()).toEqual(['p', 'q', 'a'])
+        fireEvent.click(screen.getByRole('button', { name: '展开其余 2 个会话' }))
+      }
       expect(names()).toEqual(['p', 'q', 'a', 'b', 'c'])
       expect(b.store.getSnapshot().sessionOrderByAccount[account]).toEqual(saved)
 
@@ -1279,7 +1347,8 @@ describe('WorkspaceBrowser', () => {
       b.view.unmount()
 
       const restored = mount({ useSessions: b.props.useSessions, useWorkspaces: b.props.useWorkspaces })
-      expect(names()).toEqual(['q', 'p', 'b', 'a', 'c'])
+      // Watermarks are not persisted, so a grouped section returns to its window.
+      expect(names()).toEqual(mode === 'flat' ? ['q', 'p', 'b', 'a', 'c'] : ['q', 'p', 'b'])
       act(() => { restored.store.actions.setArchivedFilter('only') })
       await waitFor(() => { expect(names()).toEqual(['kept-archive', 'missing-archive']) })
     },
@@ -1494,6 +1563,8 @@ describe('WorkspaceBrowser', () => {
     ], { main: sid('blank') })) })
     expect(names()).toEqual(['blank', 'mid', 'old'])
     const ordinaryBlank = screen.getByText('blank').closest('[role="treeitem"]') as HTMLElement
+    expect(ordinaryBlank.draggable).toBe(false)
+    pick('手动排序')
     expect(ordinaryBlank.draggable).toBe(true)
     const restoredOld = screen.getByText('old').closest('[role="treeitem"]') as HTMLElement
     restoredOld.getBoundingClientRect = () => old.getBoundingClientRect()
@@ -1692,7 +1763,7 @@ describe('WorkspaceBrowser', () => {
     expect(b.store.getSnapshot().groupExpansion).not.toHaveProperty('stale')
   })
 
-  it('raises the watermark to a search result beyond the initial five rows', () => {
+  it('raises the watermark to a search result beyond the default rows', () => {
     const items = Array.from({ length: 17 }, (_, index) => summary(`session-${index + 1}`, 17 - index))
     const b = mount({
       useSessions: hook(sessionState(items)),
@@ -1711,8 +1782,8 @@ describe('WorkspaceBrowser', () => {
     expect(screen.getByText('session-16')).toBeTruthy()
     fireEvent.click(screen.getByText('alpha'))
     fireEvent.click(screen.getByText('alpha'))
-    expect(screen.queryByText('session-6')).toBeNull()
-    expect(screen.getByRole('button', { name: '展开其余 12 个会话' })).toBeTruthy()
+    expect(screen.queryByText('session-4')).toBeNull()
+    expect(screen.getByRole('button', { name: '展开其余 14 个会话' })).toBeTruthy()
   })
 
   it('reveals a search result beyond the automatic 50-row limit', () => {
@@ -1747,7 +1818,7 @@ describe('WorkspaceBrowser', () => {
 
     expect(screen.getByText('Needle session')).toBeTruthy()
     expect(screen.queryByText('hidden')).toBeNull()
-    expect(screen.getByRole('button', { name: '展开其余 1 个会话' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '展开其余 3 个会话' })).toBeTruthy()
     expect(scrollIntoView).toHaveBeenCalledOnce()
   })
 
@@ -2229,7 +2300,7 @@ describe('WorkspaceBrowser', () => {
     fireEvent.click(screen.getByText('alpha'))
     expect(screen.getAllByRole('treeitem').slice(1).map(row => row.textContent)).toEqual([
       expect.stringContaining('one'), expect.stringContaining('two'),
-      expect.stringContaining('three'), expect.stringContaining('four'),
+      expect.stringContaining('three'),
     ])
     const one = screen.getByText('one').closest('[role="treeitem"]') as HTMLElement
     const two = screen.getByText('two').closest('[role="treeitem"]') as HTMLElement
@@ -2243,7 +2314,7 @@ describe('WorkspaceBrowser', () => {
     expect(b.store.getSnapshot().sessionOrderByAccount.alpha).toEqual(['three', 'two', 'one', 'four'])
     expect(screen.getAllByRole('treeitem').slice(1).map(row => row.textContent)).toEqual([
       expect.stringContaining('two'), expect.stringContaining('one'),
-      expect.stringContaining('three'), expect.stringContaining('four'),
+      expect.stringContaining('three'),
     ])
 
     // Dropping the trailing pinned row after the leading one restates the
@@ -2365,7 +2436,7 @@ describe('WorkspaceBrowser', () => {
       .toEqual(['two', 'one', 'three'])
   })
 
-  it('persists Ungrouped drag order in both modes', async () => {
+  it('persists Ungrouped drag order in Manual and keeps Last updated inert', async () => {
     const sessions = sessionState([summary('one', 3), summary('two', 2), summary('three', 1)])
     const b = mount({
       useSessions: hook(sessions),
@@ -2397,6 +2468,12 @@ describe('WorkspaceBrowser', () => {
       ])
       expect(b.store.getSnapshot().sessionOrderByAccount).toEqual({})
     })
+    expect(screen.getByText('one').closest('[role="treeitem"]')?.getAttribute('draggable')).toBe('false')
+    dragAfter('one', 'three')
+    expect(b.store.getSnapshot()).toMatchObject({ orderBy: 'updated', sessionOrderByAccount: {} })
+
+    fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '手动排序' }))
     dragAfter('one', 'three')
     expect(b.store.getSnapshot().sessionOrderByAccount[UNGROUPED_KEY]).toEqual(['two', 'three', 'one'])
 
@@ -2718,19 +2795,19 @@ describe('Workspace tree grouping', () => {
       ])),
     })
     fireEvent.click(screen.getByText('Child'))
-    fireEvent.click(within(section('Child')).getByRole('button', { name: '展开其余 2 个会话' }))
-    fireEvent.click(within(section('Projects')).getAllByRole('button', { name: '展开其余 2 个会话' })[0]!)
+    fireEvent.click(within(section('Child')).getByRole('button', { name: '展开其余 4 个会话' }))
+    fireEvent.click(within(section('Projects')).getAllByRole('button', { name: '展开其余 4 个会话' })[0]!)
     expect(screen.getByText('child-7')).toBeTruthy()
     expect(screen.getByText('root-7')).toBeTruthy()
     fireEvent.click(screen.getByText('Child'))
     fireEvent.click(screen.getByText('Child'))
-    expect(screen.queryByText('child-6')).toBeNull()
+    expect(screen.queryByText('child-4')).toBeNull()
     expect(screen.getByText('root-7')).toBeTruthy()
-    fireEvent.click(within(section('Child')).getByRole('button', { name: '展开其余 2 个会话' }))
+    fireEvent.click(within(section('Child')).getByRole('button', { name: '展开其余 4 个会话' }))
     fireEvent.click(screen.getByText('Projects'))
     fireEvent.click(screen.getByText('Projects'))
-    expect(screen.queryByText('root-6')).toBeNull()
-    expect(screen.queryByText('child-6')).toBeNull()
+    expect(screen.queryByText('root-4')).toBeNull()
+    expect(screen.queryByText('child-4')).toBeNull()
   })
 
   it('does not raise a nested watermark while a folded ancestor hides it', () => {
@@ -2746,13 +2823,13 @@ describe('Workspace tree grouping', () => {
     fireEvent.click(screen.getByText('Child'))
     fireEvent.click(screen.getByText('Projects'))
     const status = (running: boolean) => hook<SessionStatusSnapshot>(new Map([[sid('child-8'), {
-      running, pendingInteraction: undefined, completionUnread: false, completionFailed: false,
+      running, pendingInteraction: undefined, completionUnread: false, completionPendingAck: false, completionFailed: false,
     }]]))
     rerender(b, { useSessionStatus: status(true) })
     rerender(b, { useSessionStatus: status(false) })
     fireEvent.click(screen.getByText('Projects'))
-    expect(screen.getByText('child-5')).toBeTruthy()
-    expect(screen.queryByText('child-6')).toBeNull()
+    expect(screen.getByText('child-3')).toBeTruthy()
+    expect(screen.queryByText('child-4')).toBeNull()
     expect(screen.queryByText('child-8')).toBeNull()
   })
 
@@ -2887,231 +2964,404 @@ describe('Workspace tree grouping', () => {
   })
 })
 
-describe('Sidebar header actions', () => {
-  const header = (): HTMLElement => document.querySelector<HTMLElement>('[data-sidebar-workspace-header]')!
-  const cluster = (): HTMLElement => screen.getByRole('button', { name: '视图选项' }).closest<HTMLElement>('[class*="headerActions"]')!
-  const tags = (): string[] => [...header().children].map(child => child.tagName.toLowerCase())
-  const buttons = (): string[] => [...header().querySelectorAll('button')].map(button => button.getAttribute('aria-label') ?? button.textContent)
-  /** The header's markup without the ids React generates for each mount. */
-  const markup = (): string => header().outerHTML.replace(/_r_[0-9a-z]+_/gu, '_r_')
+describe('custom grouping', () => {
+  /** Rows in render order: the header row of each section, then its Session rows. */
+  const sectionTitles = (): (string | null)[] => screen.getAllByRole('treeitem')
+    .map(row => row.querySelector('[class*="title"]')?.textContent ?? null)
 
-  /**
-   * The slots as a composition with one header action renders them: the action is a button that adds a fixed
-   * directory, and the directory flow shows a way to pick and a way to fail while it is open.
-   */
-  function withAction() {
-    const owners: WorkspaceHeaderActionOwnerProps[] = []
-    const outcomes: boolean[] = []
-    const rendered: string[] = []
-    const renderSlot = ((name: string, owner: object) => {
-      rendered.push(name)
-      if (name === 'sidebar.workspaces.header.action') {
-        const action = owner as WorkspaceHeaderActionOwnerProps
-        owners.push(action)
-        return (
-          <button
-            type="button"
-            aria-label="Add from elsewhere"
-            disabled={action.busy}
-            onClick={() => { void action.addWorkspace('/elsewhere/project').then((added) => { outcomes.push(added) }) }}
-          />
-        )
-      }
-      const flow = owner as DirectoryFlowOwnerProps
-      if (name !== 'sidebar.workspaces.directoryFlow' || !flow.open) return null
-      return (
-        <div data-testid="directory-flow">
-          <button onClick={() => { flow.onPicked('/projects/picked') }}>Pick directory</button>
-          <button onClick={() => { flow.onError('the chooser is missing') }}>Fail flow</button>
-        </div>
-      )
-    }) as WorkspaceBrowserProps['renderSlot']
-    return { owners, outcomes, rendered, renderSlot, action: () => screen.getByRole<HTMLButtonElement>('button', { name: 'Add from elsewhere' }) }
+  const groupHeader = (name: string): HTMLElement =>
+    screen.getByRole('treeitem', { name: new RegExp(name) })
+
+  function switchToCustom(): void {
+    fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '自定义分组' }))
   }
-  const counted = (count: number): WorkspaceBrowserProps['useHeaderActionCount'] => select => select(count)
 
-  it('leaves the header as it is while no action is registered: the list is not rendered and nothing makes room for it', () => {
-    const slots = withAction()
-    mount({ renderSlot: slots.renderSlot })
-    expect(slots.rendered).not.toContain('sidebar.workspaces.header.action')
-    // The label, the search seat, the cluster of the two buttons the header always had, and the add menu's root.
-    expect(tags()).toEqual(['span', 'div', 'div', 'span'])
-    expect(buttons()).toEqual(['搜索会话', '视图选项', '添加工作区'])
-    expect(cluster().childElementCount).toBe(2)
-    expect(header().querySelector('[style*="workspace-header-action-count"]')).toBeNull()
-    // An entry that registers adds one element to the header; when it unregisters, the header is as it was.
-    const before = markup()
-    cleanup()
-    const b = mount({ renderSlot: slots.renderSlot, useHeaderActionCount: counted(1) })
-    expect(tags()).toEqual(['span', 'div', 'div', 'div', 'span'])
-    rerender(b, { useHeaderActionCount: counted(0) })
-    expect(markup()).toBe(before)
-  })
-
-  it('renders the actions immediately after the add button, and makes room for each in the cluster', () => {
-    const slots = withAction()
-    mount({ renderSlot: slots.renderSlot, useHeaderActionCount: counted(2) })
-    // The actions follow the add button in the layout and in the focus order.
-    expect(buttons()).toEqual(['搜索会话', '视图选项', '添加工作区', 'Add from elsewhere'])
-    // They have a cluster of their own, the element after the one that ends with the add button, which is told
-    // how many buttons it holds.
-    const list = slots.action().parentElement!
-    expect(list.previousElementSibling).toBe(cluster())
-    expect(cluster().lastElementChild).toBe(screen.getByRole('button', { name: '添加工作区' }))
-    expect(list.style.getPropertyValue('--workspace-header-action-count')).toBe('2')
-    expect(slots.owners.at(-1)).toMatchObject({ busy: false })
-    // The expanded search hides both clusters, which takes their controls out of the focus order.
-    const hidden = (element: Element): boolean => element.className.includes('headerActionsHidden')
-    expect([hidden(cluster()), hidden(list)]).toEqual([false, false])
-    fireEvent.click(screen.getByRole('button', { name: '搜索会话' }))
-    expect([hidden(cluster()), hidden(list)]).toEqual([true, true])
-  })
-
-  it('adds a workspace for the directory an action obtained, as for a picked one, and is busy meanwhile', async () => {
-    let answer!: (workspace: WorkspaceView) => void
-    const created = workspace('elsewhere', [], 'Elsewhere')
-    const slots = withAction()
+  function mountCustom(overrides: Partial<WorkspaceBrowserProps> = {}) {
     const b = mount({
-      renderSlot: slots.renderSlot, useHeaderActionCount: counted(1),
-      createWorkspace: vi.fn(() => new Promise<WorkspaceView>((resolve) => { answer = resolve })),
+      useSessions: hook(sessionState([summary('alpha-s', 3), summary('beta-s', 2), summary('gamma-s', 1)])),
+      ...overrides,
     })
-    fireEvent.click(slots.action())
-    expect(b.props.createWorkspace).toHaveBeenCalledWith({ path: '/elsewhere/project' })
-    // The region is busy as while it adopts a pick of its own: the action is disabled, and so is the add command.
-    await waitFor(() => { expect(slots.action().disabled).toBe(true) })
-    expect(b.controls.state.getSnapshot().directoryBusy).toBe(true)
-    fireEvent.click(screen.getByRole('button', { name: '添加工作区' }))
-    expect(screen.queryByTestId('directory-flow')).toBeNull()
+    switchToCustom()
+    return b
+  }
 
-    await act(async () => { answer(created); await Promise.resolve() })
-    await waitFor(() => { expect(slots.outcomes).toEqual([true]) })
-    // The Workspace opens with a new Session, and its draft stays, as after a picked directory.
-    expect(b.props.startSession).toHaveBeenCalledWith(created.workspaceId, { clearPreviousDraft: false })
-    await waitFor(() => { expect(slots.action().disabled).toBe(false) })
-    expect(b.controls.state.getSnapshot().directoryBusy).toBe(false)
-    expect(screen.queryByRole('dialog')).toBeNull()
+  /** Type a name into the header's new-group field and commit it. */
+  function createGroup(name: string): void {
+    fireEvent.click(screen.getByRole('button', { name: '新建分组' }))
+    const field = screen.getByRole('textbox', { name: '分组名称' })
+    fireEvent.change(field, { target: { value: name } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+  }
+
+  it('offers the hand-made mode in Group by and labels the section 会话', () => {
+    const b = mountCustom()
+    expect(b.store.getSnapshot().groupBy).toBe('custom')
+    expect(screen.getByText('会话')).toBeTruthy()
+    // The mode replaces the Workspace add action with the one it needs.
+    expect(screen.getByRole('button', { name: '新建分组' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '添加工作区' })).toBeNull()
+    // No group yet: every Session sits in the bucket.
+    expect(sectionTitles()).toEqual(['未分组', 'alpha-s', 'beta-s', 'gamma-s'])
   })
 
-  it('disables an action while the directory flow is open', async () => {
-    const slots = withAction()
-    mount({ renderSlot: slots.renderSlot, useHeaderActionCount: counted(1) })
-    fireEvent.click(screen.getByRole('button', { name: '添加工作区' }))
-    expect(screen.getByTestId('directory-flow')).toBeTruthy()
-    // One interaction that adds a workspace at a time: the flow may be a system chooser, which leaves the page usable.
-    await waitFor(() => { expect(slots.action().disabled).toBe(true) })
+  it('creates a named group from the section header and opens it', () => {
+    const b = mountCustom()
+    createGroup('运维排查')
+    expect(b.store.getSnapshot().customGroups).toEqual([{ id: 'custom:1', name: '运维排查' }])
+    expect(b.store.getSnapshot().groupExpansion['custom:1']).toBe(true)
+    expect(sectionTitles()).toEqual(['运维排查', '未分组', 'alpha-s', 'beta-s', 'gamma-s'])
   })
 
-  it('refuses a second request before the first is answered, so one request adds one workspace', async () => {
-    let answer!: (workspace: WorkspaceView) => void
-    const slots = withAction()
-    const b = mount({
-      renderSlot: slots.renderSlot, useHeaderActionCount: counted(1),
-      createWorkspace: vi.fn(() => new Promise<WorkspaceView>((resolve) => { answer = resolve })),
-    })
-    const { addWorkspace } = slots.owners.at(-1)!
-    // Both requests arrive in one step, before the header has rendered the first as busy.
-    let first!: Promise<boolean>
-    let second!: Promise<boolean>
+  it('cancels a new group on Escape and on a name that is only whitespace', () => {
+    const b = mountCustom()
+    fireEvent.click(screen.getByRole('button', { name: '新建分组' }))
+    fireEvent.keyDown(screen.getByRole('textbox', { name: '分组名称' }), { key: 'Escape' })
+    expect(screen.queryByRole('textbox', { name: '分组名称' })).toBeNull()
+    expect(b.store.getSnapshot().customGroups).toEqual([])
+
+    fireEvent.click(screen.getByRole('button', { name: '新建分组' }))
+    const field = screen.getByRole('textbox', { name: '分组名称' })
+    fireEvent.change(field, { target: { value: '   ' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    expect(b.store.getSnapshot().customGroups).toEqual([])
+  })
+
+  it('renames a group through its own menu and refuses a duplicate name', () => {
+    const b = mountCustom()
+    createGroup('运维排查')
+    createGroup('Web UI')
+    fireEvent.click(screen.getByRole('button', { name: '分组“运维排查”的操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '重命名' }))
+    const field = screen.getByRole('textbox', { name: '分组名称' })
+    fireEvent.change(field, { target: { value: 'Web UI' } })
+    expect(screen.getByRole('button', { name: '重命名' }).hasAttribute('disabled')).toBe(true)
+    fireEvent.change(field, { target: { value: '值班' } })
+    fireEvent.click(screen.getByRole('button', { name: '重命名' }))
+    expect(b.store.getSnapshot().customGroups.map(group => group.name)).toEqual(['值班', 'Web UI'])
+  })
+
+  it('deletes a group and keeps no membership record for it', () => {
+    const b = mountCustom()
+    createGroup('运维排查')
+    act(() => { b.store.actions.moveCustomMember(sid('alpha-s'), 'custom:1') })
+    fireEvent.click(screen.getByRole('button', { name: '分组“运维排查”的操作' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除分组' }))
+    expect(b.store.getSnapshot().customGroups).toEqual([])
+    expect(b.store.getSnapshot().customMembers).toEqual({})
+    expect(b.store.getSnapshot().groupExpansion['custom:1']).toBeUndefined()
+    // Its member returns to the bucket rather than disappearing.
+    expect(sectionTitles()).toEqual(['未分组', 'alpha-s', 'beta-s', 'gamma-s'])
+  })
+
+  it('moves Sessions between groups under Last updated without enabling group reorder', () => {
+    const b = mountCustom()
+    createGroup('运维排查')
+    createGroup('Web UI')
     act(() => {
-      first = addWorkspace('/elsewhere/one')
-      second = addWorkspace('/elsewhere/two')
+      b.store.actions.moveCustomMember(sid('alpha-s'), 'custom:1')
+      b.store.actions.moveCustomMember(sid('beta-s'), 'custom:2')
     })
-    await expect(second).resolves.toBe(false)
-    expect(b.props.createWorkspace).toHaveBeenCalledTimes(1)
-    expect(b.props.createWorkspace).toHaveBeenCalledWith({ path: '/elsewhere/one' })
+    fireEvent.click(screen.getByRole('button', { name: '视图选项' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '最近更新' }))
+
+    const source = screen.getByRole('treeitem', { name: /alpha-s/ })
+    const target = screen.getByRole('treeitem', { name: /beta-s/ })
+    target.getBoundingClientRect = () => ({
+      top: 100, bottom: 134, left: 0, right: 200, width: 200, height: 34, x: 0, y: 100, toJSON: () => ({}),
+    })
+    expect(source.draggable).toBe(true)
+    expect(groupHeader('运维排查').draggable).toBe(false)
+    expect(groupHeader('Web UI').draggable).toBe(false)
+    fireEvent.dragStart(source, { dataTransfer: dragData() })
+    fireDrag(target, 'dragOver', 104)
+    fireDrag(target, 'drop', 104)
+    dragEnd(source)
+    expect(b.store.getSnapshot()).toMatchObject({
+      orderBy: 'updated',
+      customMembers: { 'custom:1': [], 'custom:2': ['beta-s', 'alpha-s'] },
+    })
+    expect(sectionTitles()).toEqual(['运维排查', 'Web UI', 'alpha-s', 'beta-s', '未分组', 'gamma-s'])
+
+    const sameGroupSource = screen.getByRole('treeitem', { name: /alpha-s/ })
+    const sameGroupTarget = screen.getByRole('treeitem', { name: /beta-s/ })
+    fireEvent.dragStart(sameGroupSource, { dataTransfer: dragData() })
+    fireDrag(sameGroupTarget, 'dragOver', 130)
+    fireDrag(sameGroupTarget, 'drop', 130)
+    dragEnd(sameGroupSource)
+    expect(b.store.getSnapshot()).toMatchObject({
+      orderBy: 'updated',
+      customMembers: { 'custom:1': [], 'custom:2': ['beta-s', 'alpha-s'] },
+    })
+  })
+
+  it('shows every pending completion reminder beyond the default custom-group rows', () => {
+    const items = Array.from({ length: 10 }, (_, index) => summary(`session-${index + 1}`, 10 - index))
+    const status = (): SessionStatus => ({
+      running: false, pendingInteraction: undefined, completionUnread: false, completionPendingAck: true, completionFailed: false,
+    })
+    const b = mountCustom({
+      useSessions: hook(sessionState(items)),
+      useSessionStatus: hook<SessionStatusSnapshot>(new Map([
+        [sid('session-8'), status()],
+        [sid('session-9'), status()],
+      ])),
+    })
+    createGroup('模型上线现状分析')
+    act(() => {
+      for (const item of items) b.store.actions.moveCustomMember(item.id, 'custom:1')
+      b.store.actions.setOrderBy('updated', {})
+    })
+
+    for (const id of ['session-7', 'session-8', 'session-9']) expect(screen.getByText(id)).toBeTruthy()
+    expect(screen.queryByText('session-10')).toBeNull()
+  })
+
+  it('moves a Session into a group by dropping it on that group header', () => {
+    const b = mountCustom()
+    createGroup('运维排查')
+    const row = screen.getByRole('treeitem', { name: /alpha-s/ })
+    fireEvent.dragStart(row, { dataTransfer: dragData() })
+    fireDrag(groupHeader('运维排查'), 'dragOver', 10)
+    fireDrag(groupHeader('运维排查'), 'drop', 10)
+    expect(b.store.getSnapshot().customMembers['custom:1']).toEqual(['alpha-s'])
+    expect(sectionTitles()).toEqual(['运维排查', 'alpha-s', '未分组', 'beta-s', 'gamma-s'])
+  })
+
+  it('moves a Session between groups and back to the bucket', () => {
+    const b = mountCustom()
+    createGroup('运维排查')
+    createGroup('Web UI')
+    act(() => { b.store.actions.moveCustomMember(sid('alpha-s'), 'custom:1') })
+    act(() => { b.store.actions.moveCustomMember(sid('beta-s'), 'custom:2') })
+
+    const moved = screen.getByRole('treeitem', { name: /alpha-s/ })
+    fireEvent.dragStart(moved, { dataTransfer: dragData() })
+    fireDrag(groupHeader('Web UI'), 'dragOver', 10)
+    fireDrag(groupHeader('Web UI'), 'drop', 10)
+    expect(b.store.getSnapshot().customMembers['custom:2']).toEqual(['beta-s', 'alpha-s'])
+    expect(b.store.getSnapshot().customMembers['custom:1']).toEqual([])
+
+    const back = screen.getByRole('treeitem', { name: /alpha-s/ })
+    fireEvent.dragStart(back, { dataTransfer: dragData() })
+    fireDrag(groupHeader('未分组'), 'dragOver', 10)
+    fireDrag(groupHeader('未分组'), 'drop', 10)
+    expect(b.store.getSnapshot().customMembers['custom:2']).toEqual(['beta-s'])
+    expect(sectionTitles()).toEqual(['运维排查', 'Web UI', 'beta-s', '未分组', 'alpha-s', 'gamma-s'])
+  })
+
+  it('reorders inside one group and records the position before the target row', () => {
+    const b = mountCustom()
+    createGroup('运维排查')
+    act(() => {
+      b.store.actions.moveCustomMember(sid('alpha-s'), 'custom:1')
+      b.store.actions.moveCustomMember(sid('beta-s'), 'custom:1')
+      b.store.actions.moveCustomMember(sid('gamma-s'), 'custom:1')
+    })
+    const source = screen.getByRole('treeitem', { name: /gamma-s/ })
+    const target = screen.getByRole('treeitem', { name: /alpha-s/ })
+    target.getBoundingClientRect = () => ({
+      top: 100, bottom: 134, left: 0, right: 200, width: 200, height: 34, x: 0, y: 100, toJSON: () => ({}),
+    })
+    fireEvent.dragStart(source, { dataTransfer: dragData() })
+    fireDrag(target, 'drop', 104)
+    expect(b.store.getSnapshot().customMembers['custom:1']).toEqual(['gamma-s', 'alpha-s', 'beta-s'])
+  })
+
+  it('keeps the row target when a hover over the row precedes the drop', () => {
+    const b = mountCustom()
+    createGroup('运维排查')
+    act(() => {
+      b.store.actions.moveCustomMember(sid('alpha-s'), 'custom:1')
+      b.store.actions.moveCustomMember(sid('beta-s'), 'custom:1')
+      b.store.actions.moveCustomMember(sid('gamma-s'), 'custom:1')
+    })
+    const source = screen.getByRole('treeitem', { name: /gamma-s/ })
+    const target = screen.getByRole('treeitem', { name: /alpha-s/ })
+    target.getBoundingClientRect = () => ({
+      top: 100, bottom: 134, left: 0, right: 200, width: 200, height: 34, x: 0, y: 100, toJSON: () => ({}),
+    })
+    fireEvent.dragStart(source, { dataTransfer: dragData() })
+    // The section is the header's drop target too; a hover over a row must not
+    // hand the pointer back to the section, or the drop would append.
+    fireDrag(target, 'dragOver', 104)
+    fireDrag(target, 'drop', 104)
+    expect(b.store.getSnapshot().customMembers['custom:1']).toEqual(['gamma-s', 'alpha-s', 'beta-s'])
+  })
+
+  it('reorders groups by dragging one header onto another', () => {
+    const b = mountCustom()
+    createGroup('first')
+    createGroup('second')
+    createGroup('third')
+    const names = () => b.store.getSnapshot().customGroups.map(group => group.name)
+    expect(names()).toEqual(['first', 'second', 'third'])
+
+    const third = groupHeader('third')
+    const first = groupHeader('first')
+    first.getBoundingClientRect = () => ({
+      top: 100, bottom: 134, left: 0, right: 200, width: 200, height: 34, x: 0, y: 100, toJSON: () => ({}),
+    })
+    fireEvent.dragStart(third, { dataTransfer: dragData() })
+    fireDrag(first, 'dragOver', 104)
+    expect(sectionTitles().slice(0, 3)).toEqual(['first', 'second', 'third'])
+    fireDrag(first, 'drop', 104)
+    // Dropped on the lower half of `first`, so `third` lands after it.
+    expect(names()).toEqual(['first', 'third', 'second'])
+    expect(sectionTitles().slice(0, 3)).toEqual(['first', 'third', 'second'])
+  })
+
+  it('reorders groups when a hovering drag sends a second dragover in one commit', async () => {
+    const b = mountCustom()
+    createGroup('first')
+    createGroup('second')
+    const second = groupHeader('second')
+    fireEvent.dragStart(groupHeader('first'), { dataTransfer: dragData() })
+    // A real drag repeats dragover: the second hover finds a fiber that already
+    // has a pending update, so React defers that updater to the render pass,
+    // where the event's `currentTarget` is null and the pointer side is gone.
     await act(async () => {
-      answer(workspace('one', []))
-      await first
+      fireDrag(second, 'dragOver', 100)
+      fireDrag(second, 'dragOver', 100)
     })
-    await expect(first).resolves.toBe(true)
-    expect(b.props.startSession).toHaveBeenCalledTimes(1)
-    expect(screen.queryByRole('dialog')).toBeNull()
-
-    // Once the first is answered, the next request is taken.
-    let third!: Promise<boolean>
-    act(() => { third = addWorkspace('/elsewhere/three') })
-    expect(b.props.createWorkspace).toHaveBeenLastCalledWith({ path: '/elsewhere/three' })
-    await act(async () => {
-      answer(workspace('three', []))
-      await third
-    })
-    expect(b.props.startSession).toHaveBeenCalledTimes(2)
+    fireDrag(second, 'drop', 100)
+    expect(b.store.getSnapshot().customGroups.map(group => group.name)).toEqual(['second', 'first'])
+    expect(sectionTitles().slice(0, 2)).toEqual(['second', 'first'])
   })
 
-  it('refuses a request while the directory flow is open, and leaves the flow open', async () => {
-    const slots = withAction()
-    const b = mount({ renderSlot: slots.renderSlot, useHeaderActionCount: counted(1) })
-    fireEvent.click(screen.getByRole('button', { name: '添加工作区' }))
-    expect(screen.getByTestId('directory-flow')).toBeTruthy()
-    // An action's own dialog can ask although the action's button is disabled.
-    let outcome!: Promise<boolean>
-    act(() => { outcome = slots.owners.at(-1)!.addWorkspace('/elsewhere/project') })
-    await expect(outcome).resolves.toBe(false)
-    expect(b.props.createWorkspace).not.toHaveBeenCalled()
-    expect(b.props.startSession).not.toHaveBeenCalled()
-    expect(screen.queryByRole('dialog')).toBeNull()
-    // The flow is still open, and its own pick is adopted.
-    fireEvent.click(within(screen.getByTestId('directory-flow')).getByRole('button', { name: 'Pick directory' }))
-    await waitFor(() => { expect(b.props.startSession).toHaveBeenCalledWith(wid('created'), { clearPreviousDraft: false }) })
-    expect(b.props.createWorkspace).toHaveBeenCalledWith({ path: '/projects/picked' })
-  })
-
-  it('shows an action\'s failure in the folder-error dialog without the retry, which only the directory flow can serve', async () => {
-    const slots = withAction()
-    const b = mount({
-      renderSlot: slots.renderSlot, useHeaderActionCount: counted(1),
-      createWorkspace: vi.fn(async () => { throw new Error('the directory is gone') }),
+  it('appends a group when the drop lands on the ungrouped bucket', () => {
+    const b = mountCustom()
+    createGroup('first')
+    createGroup('second')
+    createGroup('third')
+    const bucket = groupHeader('未分组')
+    bucket.getBoundingClientRect = () => ({
+      top: 300, bottom: 334, left: 0, right: 200, width: 200, height: 34, x: 0, y: 300, toJSON: () => ({}),
     })
-    fireEvent.click(slots.action())
-    await waitFor(() => { expect(slots.outcomes).toEqual([false]) })
-    const dialog = screen.getByRole('dialog', { name: '无法打开文件夹' })
-    expect(within(dialog).getByRole('alert').textContent).toBe('the directory is gone')
-    expect(within(dialog).queryByRole('button', { name: '重新选择' })).toBeNull()
-    expect(b.props.startSession).not.toHaveBeenCalled()
-    // The outcome and the busy state settle in separate updates, so wait for the button rather than race the render.
-    await waitFor(() => { expect(slots.action().disabled).toBe(false) })
-    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }))
-    expect(screen.queryByRole('dialog')).toBeNull()
-
-    // A failure of the directory flow, of its interaction or of the adoption of its pick, still offers the retry.
-    fireEvent.click(screen.getByRole('button', { name: '添加工作区' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Fail flow' }))
-    expect(within(screen.getByRole('dialog')).getByRole('alert').textContent).toBe('the chooser is missing')
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '重新选择' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Pick directory' }))
-    await waitFor(() => { expect(within(screen.getByRole('dialog')).getByRole('alert').textContent).toBe('the directory is gone') })
-    expect(within(screen.getByRole('dialog')).getByRole('button', { name: '重新选择' })).toBeTruthy()
+    fireEvent.dragStart(groupHeader('first'), { dataTransfer: dragData() })
+    fireDrag(bucket, 'dragOver', 304)
+    fireDrag(bucket, 'drop', 304)
+    // The bucket stays last and is not an order member, so the group lands at
+    // the end of the hand-made order instead of vanishing behind it.
+    expect(b.store.getSnapshot().customGroups.map(group => group.name)).toEqual(['second', 'third', 'first'])
+    expect(sectionTitles().slice(0, 4)).toEqual(['second', 'third', 'first', '未分组'])
   })
 
-  it('keeps an action where the page has no directory flow, so the header offers it alone', async () => {
-    const slots = withAction()
-    const b = mount({
-      renderSlot: slots.renderSlot, useHeaderActionCount: counted(1),
-      useDirectoryFlow: bindSnapshotSelector({ getSnapshot: () => false, subscribe: () => () => {} }),
+  it('appends a group when the drag ends over the bucket without a drop', () => {
+    const b = mountCustom()
+    createGroup('first')
+    createGroup('second')
+    const bucket = groupHeader('未分组')
+    bucket.getBoundingClientRect = () => ({
+      top: 300, bottom: 334, left: 0, right: 200, width: 200, height: 34, x: 0, y: 300, toJSON: () => ({}),
     })
-    expect(buttons()).toEqual(['搜索会话', '视图选项', 'Add from elsewhere'])
-    fireEvent.click(slots.action())
-    await waitFor(() => { expect(slots.outcomes).toEqual([true]) })
-    expect(b.props.startSession).toHaveBeenCalledWith(wid('created'), { clearPreviousDraft: false })
+    const first = groupHeader('first')
+    fireEvent.dragStart(first, { dataTransfer: dragData() })
+    fireDrag(bucket, 'dragOver', 304)
+    fireEvent.dragEnd(first, { dataTransfer: dragData() })
+    expect(b.store.getSnapshot().customGroups.map(group => group.name)).toEqual(['second', 'first'])
+    expect(sectionTitles().slice(0, 3)).toEqual(['second', 'first', '未分组'])
   })
 
-  it('adds nothing for an action that answers after the region is gone', async () => {
-    const slots = withAction()
-    const b = mount({ renderSlot: slots.renderSlot, useHeaderActionCount: counted(1) })
-    const { addWorkspace } = slots.owners.at(-1)!
+  it('does not treat the bucket header as draggable', () => {
+    mountCustom()
+    createGroup('first')
+    expect(groupHeader('未分组').getAttribute('draggable')).toBe('false')
+    expect(groupHeader('first').getAttribute('draggable')).toBe('true')
+  })
+
+  it('folds and unfolds a group without losing its members', () => {
+    const b = mountCustom()
+    createGroup('运维排查')
+    act(() => { b.store.actions.moveCustomMember(sid('alpha-s'), 'custom:1') })
+    fireEvent.click(groupHeader('运维排查'))
+    expect(b.store.getSnapshot().groupExpansion['custom:1']).toBe(false)
+    expect(sectionTitles()).toEqual(['运维排查', '未分组', 'beta-s', 'gamma-s'])
+    fireEvent.click(groupHeader('运维排查'))
+    expect(sectionTitles()).toEqual(['运维排查', 'alpha-s', '未分组', 'beta-s', 'gamma-s'])
+  })
+
+  it('keeps a group across a remount through the persisted view', () => {
+    const b = mountCustom()
+    createGroup('运维排查')
+    act(() => { b.store.actions.moveCustomMember(sid('alpha-s'), 'custom:1') })
     b.view.unmount()
-    await expect(addWorkspace('/elsewhere/project')).resolves.toBe(false)
-    expect(b.props.createWorkspace).not.toHaveBeenCalled()
+    mount({ useSessions: hook(sessionState([summary('alpha-s', 3), summary('beta-s', 2)])) })
+    switchToCustom()
+    expect(sectionTitles()).toEqual(['运维排查', 'alpha-s', '未分组', 'beta-s'])
   })
 
-  it('renders no action in the collapsed rail, whose header keeps the add button alone', () => {
-    const slots = withAction()
-    const plain = mount({ renderSlot: slots.renderSlot, wide: false })
-    const before = markup()
-    plain.view.unmount()
-    mount({ renderSlot: slots.renderSlot, wide: false, useHeaderActionCount: counted(1) })
-    expect(slots.rendered).not.toContain('sidebar.workspaces.header.action')
-    expect(markup()).toBe(before)
-    expect(buttons()).toEqual(['添加工作区'])
+  it('offers an inline new-session action with a descriptive tooltip on each custom group header', () => {
+    vi.useFakeTimers()
+    try {
+      const b = mountCustom()
+      createGroup('模型上线测试-2612101416')
+      const addBtn = screen.getByRole('button', { name: '在“模型上线测试-2612101416”中新建会话' })
+      fireEvent.pointerEnter(addBtn)
+      act(() => { vi.advanceTimersByTime(500) })
+      expect(screen.getByRole('tooltip').textContent).toBe('在「模型上线测试-2612101416」内新建会话（共享同组 .tmp 文件与看板）')
+      fireEvent.click(addBtn)
+      expect(b.props.startSession).toHaveBeenCalledExactlyOnceWith(undefined, { groupId: 'custom:1' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('hides the inline custom-group new-session button when session/create access is absent', () => {
+    mountCustom({ useRemoteAccess: () => false })
+    createGroup('模型上线测试-2612101416')
+    expect(screen.queryByRole('button', { name: '在“模型上线测试-2612101416”中新建会话' })).toBeNull()
+  })
+
+  it('keeps collaborator and uncached sessions inside actor-created groups under Only mine', () => {
+    const b = mount({
+      useLaunch: selector => selector({ template: 'modellaunch', groupId: 'custom:1' }),
+      useOnlyMine: selector => selector(true),
+      useActor: selector => selector('liyang.112'),
+      useSessions: hook(sessionState([
+        { ...summary('mine-s', 3), projectionValues: { sessionInitiator: 'liyang.112' } },
+        { ...summary('collab-s', 2), projectionValues: { sessionInitiator: 'theyueli' } },
+        summary('uncached-s', 1),
+      ])),
+      useWorkspaces: hook(workspaceState([
+        { ...workspace(wid('ml'), [sid('mine-s'), sid('collab-s'), sid('uncached-s')]), title: '模型上线测试' },
+      ])),
+    })
+    act(() => {
+      b.store.actions.createCustomGroup('dpsk1017', 'liyang.112')
+      b.store.actions.moveCustomMember(sid('mine-s'), 'custom:1')
+      b.store.actions.moveCustomMember(sid('collab-s'), 'custom:1')
+      b.store.actions.moveCustomMember(sid('uncached-s'), 'custom:1')
+    })
+    expect(sectionTitles()).toEqual(['dpsk1017', 'mine-s', 'collab-s', 'uncached-s'])
+  })
+
+  it('shows nested subagent rows in template=modellaunch and hides them in ordinary custom groups', () => {
+    const parent = summary('parent', 2)
+    const child = summary('child', 1, { origin: 'subagent', parentId: parent.id })
+    const ordinary = mountCustom({
+      useSessions: hook(sessionState([parent, child], { main: child.id })),
+    })
+    act(() => {
+      ordinary.store.actions.createCustomGroup('Ordinary')
+      ordinary.store.actions.moveCustomMember(parent.id, 'custom:1')
+    })
+    expect(screen.queryByText('child')).toBeNull()
+    expect(screen.getByText('parent').closest('[role="treeitem"]')?.getAttribute('aria-selected')).toBe('true')
+    ordinary.view.unmount()
+
+    const templated = mount({
+      useLaunch: selector => selector({ template: 'modellaunch', groupId: 'custom:1' }),
+      useSessions: hook(sessionState([parent, child], { main: child.id })),
+      useWorkspaces: hook(workspaceState([
+        { ...workspace(wid('ml'), [parent.id]), title: '模型上线测试' },
+      ])),
+    })
+    act(() => {
+      templated.store.actions.createCustomGroup('dpsk1017')
+      templated.store.actions.moveCustomMember(parent.id, 'custom:1')
+    })
+    expect(screen.getByText('child').closest('[role="treeitem"]')?.getAttribute('aria-selected')).toBe('true')
+    expect(screen.getByText('parent').closest('[role="treeitem"]')?.getAttribute('aria-selected')).toBe('false')
   })
 })

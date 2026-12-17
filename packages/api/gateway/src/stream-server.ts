@@ -39,12 +39,14 @@ type BoundStreamOpener = (
 /** Convert an invocation or carrier failure to a stable wire value. */
 export type RemoteStreamFailureMapper = (error: unknown) => RemoteStreamFailure
 
-const MAX_MISSED_HEARTBEATS = 2
+const DEFAULT_MAX_MISSED_HEARTBEATS = 2
 
 /** Carrier options for {@link RemoteStreamMuxServer}. */
 export interface RemoteStreamMuxServerOptions {
   /** Interval between WebSocket Ping control frames. */
   readonly heartbeatIntervalMs: number
+  /** Consecutive missed heartbeats before terminating an unresponsive socket. @default 2 */
+  readonly maxMissedHeartbeats?: number
   /** Buffered uplink frame bytes one logical stream may hold before it fails. */
   readonly streamInboxBytes: number
   /** Queued, unwritten downlink bytes one connection may hold before its streams pause reading their sources. */
@@ -57,6 +59,7 @@ export interface RemoteStreamMuxServerOptions {
 export class RemoteStreamMuxServer {
   private readonly server: WebSocketServer
   private readonly heartbeatIntervalMs: number
+  private readonly maxMissedHeartbeats: number
   private readonly streamInboxBytes: number
   private readonly streamOutboxBytes: number
   private readonly compression: boolean
@@ -75,6 +78,7 @@ export class RemoteStreamMuxServer {
     options: RemoteStreamMuxServerOptions,
   ) {
     this.heartbeatIntervalMs = options.heartbeatIntervalMs
+    this.maxMissedHeartbeats = options.maxMissedHeartbeats ?? DEFAULT_MAX_MISSED_HEARTBEATS
     this.streamInboxBytes = options.streamInboxBytes
     this.streamOutboxBytes = options.streamOutboxBytes
     this.compression = options.compression
@@ -138,9 +142,9 @@ export class RemoteStreamMuxServer {
       for (const socket of this.server.clients) {
         if (socket.readyState !== WebSocket.OPEN) continue
         const missed = this.missedHeartbeats.get(socket) as number
-        if (missed >= MAX_MISSED_HEARTBEATS) {
+        if (missed >= this.maxMissedHeartbeats) {
           setImmediate(() => {
-            if ((this.missedHeartbeats.get(socket) as number) >= MAX_MISSED_HEARTBEATS) {
+            if ((this.missedHeartbeats.get(socket) as number) >= this.maxMissedHeartbeats) {
               socket.terminate()
             }
           })

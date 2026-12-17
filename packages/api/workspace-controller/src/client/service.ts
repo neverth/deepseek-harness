@@ -4,7 +4,7 @@ import { Service, type Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { RemoteFailure } from '@deepseek-ai/dsh-typert-protocol'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
-import type { WorkspaceView } from '../types.ts'
+import type { ActorPreference, AgentGroupView, WorkspaceView, WorkspaceViewDocument } from '../types.ts'
 import type { ClientWorkspaceModel, WorkspaceSnapshot } from './model.ts'
 
 /** Structured create failure for callers that distinguish Host business errors. */
@@ -110,6 +110,36 @@ export interface IWorkspaces {
    */
   unpinSession(sessionId: SessionId): Promise<void>
   /**
+   * Push one snapshot of this browser's sidebar view document. The Host keeps
+   * the newest snapshots, so a lost browser copy stays recoverable.
+   * @param document - the complete current document.
+   */
+  saveViewSnapshot(document: WorkspaceViewDocument): Promise<void>
+  /**
+   * Read the Host's current hand-made group document.
+   * @returns the stored groups.
+   */
+  listGroups(): Promise<readonly AgentGroupView[]>
+  /**
+   * Push this browser's complete hand-made group document to the Host, which
+   * tools read to learn which Sessions share a group.
+   * @param groups - the complete current group document.
+   */
+  saveGroups(groups: readonly AgentGroupView[]): Promise<void>
+  /**
+   * Read one actor's Host-persisted sidebar filter preference.
+   * @param actor - actor email prefix.
+   * @returns saved preference, defaulting to `{ onlyMine: false }`.
+   */
+  getActorPreference(actor: string): Promise<ActorPreference>
+  /**
+   * Persist one actor's sidebar filter preference on the Host.
+   * @param actor - actor email prefix.
+   * @param onlyMine - whether to show only Sessions/groups related to this actor.
+   * @returns stored preference.
+   */
+  setActorPreference(actor: string, onlyMine: boolean): Promise<ActorPreference>
+  /**
    * Move a Session within one Workspace account.
    * @param workspaceId - owning Workspace.
    * @param sessionId - Session to move.
@@ -188,6 +218,34 @@ export class WorkspaceController extends Service implements IWorkspaces {
   async unpinSession(sessionId: SessionId): Promise<void> {
     const result = await this.model.unpinSession(sessionId)
     if (!result.ok) throw commandError('session unpin', result.error)
+  }
+
+  async saveViewSnapshot(document: WorkspaceViewDocument): Promise<void> {
+    const result = await this.model.saveViewSnapshot(document)
+    if (!result.ok) throw commandError('view snapshot', result.error)
+  }
+
+  async listGroups(): Promise<readonly AgentGroupView[]> {
+    const result = await this.model.listGroups()
+    if (!result.ok) throw commandError('groups read', result.error)
+    return result.value.groups
+  }
+
+  async saveGroups(groups: readonly AgentGroupView[]): Promise<void> {
+    const result = await this.model.saveGroups(groups)
+    if (!result.ok) throw commandError('groups save', result.error)
+  }
+
+  async getActorPreference(actor: string): Promise<ActorPreference> {
+    const result = await this.model.getActorPreference(actor)
+    if (!result.ok) throw commandError('actor preference read', result.error)
+    return result.value
+  }
+
+  async setActorPreference(actor: string, onlyMine: boolean): Promise<ActorPreference> {
+    const result = await this.model.setActorPreference(actor, onlyMine)
+    if (!result.ok) throw commandError('actor preference save', result.error)
+    return result.value
   }
 
   async insertSessionBefore(

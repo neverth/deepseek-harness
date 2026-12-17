@@ -3,6 +3,7 @@ import {
   ClientWorkspaceModel, type WorkspaceRemote,
 } from '../src/client/index.ts'
 import type {
+  AgentGroupsValue,
   WorkspaceArchiveSessionRequest,
   WorkspaceArchiveValue,
   WorkspaceArchiveAllSessionsRequest,
@@ -18,6 +19,7 @@ import type {
   WorkspacePinSessionRequest,
   WorkspacePinValue,
   WorkspaceRenameRequest,
+  WorkspaceSaveGroupsRequest,
   WorkspaceUnarchiveSessionRequest,
   WorkspaceUnpinSessionRequest,
   WorkspaceValue,
@@ -159,6 +161,45 @@ class FakeWorkspaceRemote implements WorkspaceRemote {
   unpinSession(request: WorkspaceUnpinSessionRequest): Promise<RemoteResult<WorkspacePinValue>> {
     this.record('unpinSession', request)
     return this.onUnpinSession(request)
+  }
+
+  onSaveViewSnapshot: (
+    request: WorkspaceViewSnapshotRequest,
+  ) => Promise<RemoteResult<WorkspaceViewSnapshot>> = request =>
+    Promise.resolve(remoteOk({ takenAt: '2026-01-01T00:00:00.000Z', document: request.document }))
+
+  saveViewSnapshot(
+    request: WorkspaceViewSnapshotRequest,
+  ): Promise<RemoteResult<WorkspaceViewSnapshot>> {
+    this.record('saveViewSnapshot', request)
+    return this.onSaveViewSnapshot(request)
+  }
+
+  listGroups(): Promise<RemoteResult<AgentGroupsValue>> {
+    this.record('listGroups', {})
+    return Promise.resolve(remoteOk({ groups: [] }))
+  }
+
+  onSaveGroups: (
+    request: WorkspaceSaveGroupsRequest,
+  ) => Promise<RemoteResult<AgentGroupsValue>> = request =>
+    Promise.resolve(remoteOk({ groups: request.groups }))
+
+  saveGroups(request: WorkspaceSaveGroupsRequest): Promise<RemoteResult<AgentGroupsValue>> {
+    this.record('saveGroups', request)
+    return this.onSaveGroups(request)
+  }
+
+  getActorPreference(request: { readonly actor: string }): Promise<RemoteResult<{ readonly onlyMine: boolean }>> {
+    this.record('getActorPreference', request)
+    return Promise.resolve(remoteOk({ onlyMine: false }))
+  }
+
+  setActorPreference(
+    request: { readonly actor: string; readonly onlyMine: boolean },
+  ): Promise<RemoteResult<{ readonly onlyMine: boolean }>> {
+    this.record('setActorPreference', request)
+    return Promise.resolve(remoteOk({ onlyMine: request.onlyMine }))
   }
 
   follow(_signal?: AbortSignal): RemoteStreamHandle<WorkspaceFollowFrame, never> {

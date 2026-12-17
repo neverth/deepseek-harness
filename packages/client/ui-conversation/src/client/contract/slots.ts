@@ -3,7 +3,7 @@ import type { ReactNode, RefObject } from 'react'
 import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { FileUploadReceiptId } from '@deepseek-ai/dsh-client-file-upload/client'
-import type { FileDragActions, ImageLightboxLabels } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { FileDragActions, ImageLightboxLabels, WorkspaceLaunch } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { WorkspaceSnapshot } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type {
   MaybeSnapshotSelectorHook, ObservableSnapshot, SnapshotSelectorHook,
@@ -235,6 +235,12 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
     }
     /** Resident navigation container, including when no Session is selected. */
     'conversation.header': { kind: 'single'; scope: 'session-maybe' }
+    /**
+     * Optional plugin column between the app sidebar and the transcript,
+     * scoped to the selected Session. An occupant that renders nothing leaves
+     * the column collapsed.
+     */
+    'conversation.left-rail': { kind: 'single'; scope: 'session-maybe' }
     /** Strict per-Session title, actions, and View navigation. */
     'conversation.session.header': {
       kind: 'single'
@@ -267,6 +273,12 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
       kind: 'single'
       scope: 'root'
       owner: ConversationHeaderLeadingOwnerProps
+    }
+    /** Global trailing controls at the far right of the resident header, available without a Session. */
+    'conversation.header.trailing': {
+      kind: 'list'
+      scope: 'root'
+      owner: Record<never, never>
     }
     /**
      * The header's far-right corner, past the utilities' edge and into the
@@ -536,6 +548,13 @@ export interface ConversationShellInjected {
   openWorkspace: WorkspaceSelectedHandler
 }
 
+/** Summary of the active hand-made group on model-launch pages. */
+export interface LaunchedGroupSummary {
+  readonly id: string
+  readonly name: string
+  readonly creator?: string
+}
+
 /** Business callbacks injected into the shared Conversation content. */
 export interface ConversationInjected {
   /**
@@ -543,7 +562,14 @@ export interface ConversationInjected {
    * with a submission in flight stays where it is.
    */
   moveDraft: WorkspaceSessionAdopter
+  /** Replace the current Session's draft with a ready-made prompt. */
+  prefillPrompt: (text: string) => void
+  /** Leave the current hand-made group and open a fresh independent task on model-launch pages. */
+  startFreshSession: () => void
+  /** Reactive navigation and Session-addressed composer blocking. */
   hooks: {
+    launch: ObservableSnapshot<WorkspaceLaunch>
+    launchGroup: ObservableSnapshot<LaunchedGroupSummary | null>
     /** Session-addressed composer block source, or the stable absent source. */
     composerBlock: ObservableSnapshot<ComposerBlock | undefined>
     /** True while a mark is registered for the New Session workspace control. */
@@ -770,7 +796,7 @@ export interface HeroBrandMarkOwnerProps {
 /** Full props of the resident optional-Session Conversation shell. */
 export type ConversationSlotProps =
   PropsRuntime<'main.conversation'>
-  & PropsRenderSlots<'conversation.header'>
+  & PropsRenderSlots<'conversation.header' | 'conversation.left-rail'>
   & PropsRenderFactories
 
 /** Inputs shared by main and embedded Conversation content occurrences. */
@@ -815,7 +841,7 @@ export type ConversationSessionSlotProps =
 /** Full props of the resident navigation header. */
 export type ConversationHeaderProps =
   PropsRuntime<'conversation.header'>
-  & PropsRenderSlots<'conversation.header.leading' | 'conversation.session.header'>
+  & PropsRenderSlots<'conversation.header.leading' | 'conversation.header.trailing' | 'conversation.session.header'>
 
 /** Full props of the strict Session header. */
 export type ConversationSessionHeaderSlotProps =

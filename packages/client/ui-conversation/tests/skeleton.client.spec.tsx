@@ -158,6 +158,9 @@ function mount(
     headerOnly?: boolean
     /** Render the content as an embedded occurrence instead of the main one. */
     embedded?: boolean
+    launch?: { readonly template: 'modellaunch' | undefined; readonly groupId: string | undefined }
+    launchGroup?: { readonly id: string; readonly name: string; readonly creator?: string } | null
+    startFreshSession?: () => void
   } = {},
 ) {
   const sessionId = 'sessionId' in options ? options.sessionId : SID
@@ -388,6 +391,8 @@ function mount(
       useWorkspaces: bindSnapshotSelector(workspaces),
       ...allowAllAccess,
       useProjection: (() => undefined),
+      useLaunch: select => select(options.launch ?? { groupId: undefined, template: undefined }),
+      useLaunchGroup: select => select(options.launchGroup ?? null),
       useComposerBlock: select => select(options.composerBlock),
       useWorkspaceMark: select => select('workspaceMark' in options),
       useInput,
@@ -396,6 +401,8 @@ function mount(
       renderSlotChain,
       renderFactorySlot,
       moveDraft,
+      prefillPrompt: vi.fn(),
+      startFreshSession: options.startFreshSession ?? vi.fn(),
       t,
     }
     const useFactorySlot = ((name: string, fallback: (props: never) => ReactNode) => (
@@ -1274,5 +1281,38 @@ describe('ConversationRoot resident composer', () => {
   it('hero phase renders no width handles (no transcript to size)', () => {
     const b = mount(sessionSnapshotOf({ blank: true }))
     expect(b.view.container.querySelector('[data-width-handle]')).toBeNull()
+  })
+
+  it('shows the group-context banner on a modellaunch grouped blank and switches to a fresh task', () => {
+    const startFreshSession = vi.fn()
+    const b = mount(sessionSnapshotOf({ blank: true }), undefined, undefined, {
+      summaryBlank: true,
+      launch: { template: 'modellaunch', groupId: 'custom:1' },
+      launchGroup: { id: 'custom:1', name: '模型上线测试-2612101416', creator: 'zhangchen' },
+      startFreshSession,
+    })
+    const banner = b.view.container.querySelector('[data-group-context-banner]')
+    expect(banner?.textContent).toContain('将加入分组「模型上线测试-2612101416」（由 zhangchen 创建）')
+    expect(banner?.textContent).toContain('共享同组 .tmp 临时文件与分组看板')
+    fireEvent.click(screen.getByRole('button', { name: '改为新建独立任务 →' }))
+    expect(startFreshSession).toHaveBeenCalledOnce()
+  })
+
+  it('omits the creator clause when unknown and hides the banner on template home or non-template pages', () => {
+    const noCreator = mount(sessionSnapshotOf({ blank: true }), undefined, undefined, {
+      summaryBlank: true,
+      launch: { template: 'modellaunch', groupId: 'custom:2' },
+      launchGroup: { id: 'custom:2', name: '未署名的分组' },
+    })
+    expect(noCreator.view.container.querySelector('[data-group-context-banner]')?.textContent)
+      .toContain('将加入分组「未署名的分组」')
+    noCreator.view.unmount()
+
+    const home = mount(sessionSnapshotOf({ blank: true }), undefined, undefined, {
+      summaryBlank: true,
+      launch: { template: 'modellaunch', groupId: undefined },
+      launchGroup: null,
+    })
+    expect(home.view.container.querySelector('[data-group-context-banner]')).toBeNull()
   })
 })

@@ -14,6 +14,30 @@ export type {
 } from '@deepseek-ai/dsh-workspace/types'
 export type { DirectoryEntry, DirectoryListing } from '@deepseek-ai/dsh-host-directory-picker/types'
 
+/** Sidebar view document: the browser's whole persisted viewing state. */
+export interface WorkspaceViewDocument {
+  readonly groupBy: 'workspace' | 'workspace-tree' | 'flat' | 'custom'
+  readonly orderBy: 'manual' | 'updated'
+  readonly groupExpansion: Record<string, boolean>
+  readonly sessionOrderByAccount: Record<string, string[]>
+  readonly customGroups: { readonly id: string; readonly name: string; readonly creator?: string | undefined }[]
+  readonly customMembers: Record<string, string[]>
+  readonly customGroupSeq: number
+  readonly archivedFilter?: 'default' | 'show' | 'only' | undefined
+}
+
+/** One stored snapshot of the sidebar view document. */
+export interface WorkspaceViewSnapshot {
+  readonly takenAt: string
+  readonly document: WorkspaceViewDocument
+}
+
+/** One actor's Host-persisted sidebar filter preference. */
+export interface ActorPreference {
+  /** Whether the sidebar shows only Sessions/groups related to this actor. */
+  readonly onlyMine: boolean
+}
+
 /** One durable Workspace projected for browser consumers. */
 export interface WorkspaceView {
   readonly workspaceId: WorkspaceId
@@ -114,6 +138,52 @@ export interface WorkspaceInsertBeforeRequest {
 /** Complete Workspace registry order after a mutation. */
 export interface WorkspaceOrderValue {
   readonly workspaceIds: readonly WorkspaceId[]
+}
+
+/** One client's push of its current sidebar view document. */
+export interface WorkspaceViewSnapshotRequest {
+  readonly document: WorkspaceViewDocument
+}
+
+/** One hand-made sidebar group as the Host stores it. */
+export interface AgentGroupView {
+  /** Browser-local identity; prefixed so it never collides with a Workspace id. */
+  readonly id: string
+  /** User-visible group name. */
+  readonly name: string
+  /** Member Session ids in the user's arranged order. */
+  readonly sessionIds: readonly SessionId[]
+  /**
+   * Upstream page the Host proxies into this group's board column, written by
+   * the `set_group_board` tool. Absent while the group has no board.
+   */
+  readonly boardUrl?: string | undefined
+  /**
+   * Optional creator label recorded when the group is created. Once stored on
+   * the Host, later browser pushes keep the original value.
+   */
+  readonly creator?: string | undefined
+}
+
+/** Complete hand-made group document accepted from and echoed to a browser. */
+export interface AgentGroupsValue {
+  readonly groups: readonly AgentGroupView[]
+}
+
+/** One client's push of its complete hand-made group document. */
+export interface WorkspaceSaveGroupsRequest {
+  readonly groups: readonly AgentGroupView[]
+}
+
+/** Read one actor's Host-persisted sidebar filter preference. */
+export interface WorkspaceGetActorPreferenceRequest {
+  readonly actor: string
+}
+
+/** Save one actor's Host-persisted sidebar filter preference. */
+export interface WorkspaceSetActorPreferenceRequest {
+  readonly actor: string
+  readonly onlyMine: boolean
 }
 
 /** DOM-insertBefore-like Session membership order mutation. */

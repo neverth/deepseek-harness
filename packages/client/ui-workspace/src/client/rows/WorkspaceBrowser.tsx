@@ -20,7 +20,7 @@ import {
 import clsx from 'clsx'
 import { WorkspaceDialogs } from './WorkspaceDialogs.tsx'
 import {
-  AnimatedRows, HoverCardGroup, IconArchiveCheckOutlineRegular, IconArchiveOffOutlineRegular, IconArchiveOutlineRegular,
+  AnimatedRows, Checkbox, HoverCardGroup, IconArchiveCheckOutlineRegular, IconArchiveOffOutlineRegular, IconArchiveOutlineRegular,
   IconChevronsUpDownOutlineRegular, IconClockOutlineRegular, IconCloseFillRegular,
   IconFlatListOutlineRegular, IconFolderCloseRegular, IconFolderOpenOutlineRegular, IconProjectAddOutlineRegular,
   IconQueueOutlineRegular, IconSearchOutlineRegular, IconSlidersTwoOutlineRegular,
@@ -41,6 +41,8 @@ import {
 } from '../tree.ts'
 import { ProjectRowItem, SearchResultItem, SessionNodeItem } from './Rows.tsx'
 import { FLAT_SESSION_ORDER_KEY, type SessionGroupBy } from '../stores.ts'
+import { MODEL_LAUNCH_WORKSPACE_TITLE } from '../launch.ts'
+import { filterCustomGroupsForActor, filterUngroupedSessionsForActor } from '../only-mine.ts'
 import { WorkspacePickFlow, type WorkspacePickFlowHandle } from '../WorkspacePicker.tsx'
 import { CustomGroupTree, type CustomGroupTreeProps, NewGroupInput, useCustomGroupModels } from './CustomGroupTree.tsx'
 import { useDragAutoScroll, useNativeDragAcceptance, workspaceGroupHalf } from './drag-auto-scroll.ts'
@@ -535,7 +537,7 @@ function SessionTree({
         // Session drag never leaves its browser-local account, and pinned
         // rows reorder only within their leading pinned block.
           const sameGroupDrag = drag !== null && drag.accountKey === group.key
-          const compatibleTarget = sameGroupDrag && drag.pinned === node.pinned
+          const compatibleTarget = node.subagent !== true && sameGroupDrag && drag.pinned === node.pinned
           const normalizeHalf = (half: 'before' | 'after'): 'before' | 'after' =>
             node.blank ? 'after' : half
           const dragProps = orderBy !== 'manual' ? undefined : {
@@ -692,7 +694,7 @@ function FlatList({
           <EmptySessions rowState={rowState} onLeaveArchivedOnly={onLeaveArchivedOnly} t={t} />
         )}
         {rows.map((node) => {
-          const active = drag !== null && drag.pinned === node.pinned
+          const active = node.subagent !== true && drag !== null && drag.pinned === node.pinned
           const normalizeHalf = (half: 'before' | 'after'): 'before' | 'after' =>
             node.blank ? 'after' : half
           return (
@@ -872,6 +874,7 @@ export function WorkspaceBrowser({
   useSessionStatus,
   useSessionAccess,
   useWorkspaceAccess,
+  useRemoteAccess,
   useWorkspaces,
   useStore,
   actions,
@@ -892,6 +895,10 @@ export function WorkspaceBrowser({
   searchResultLimit,
   useDirectoryFlow,
   useHeaderActionCount,
+  useLaunch,
+  useOnlyMine,
+  useActor,
+  setOnlyMine,
   useHostInfo,
   useShortcuts,
   useWorkspaceShortcuts,
@@ -902,6 +909,9 @@ export function WorkspaceBrowser({
   renderSlot, renderFactorySlot, useContextMenuOpener, useContextMenu,
   t,
 }: WorkspaceBrowserProps) {
+  const launch = useLaunch(state => state)
+  const onlyMine = useOnlyMine(state => state)
+  const actor = useActor(state => state)
   const home = useHostInfo(info => info.home)
   const shortcuts = useShortcuts(rows => rows)
   const searchShortcut = shortcuts.find(row => row.id === 'session.search')
@@ -939,6 +949,17 @@ export function WorkspaceBrowser({
   const sessionOrderByAccount = useStore(s => s.sessionOrderByAccount)
   const customGroups = useStore(s => s.customGroups)
   const customMembers = useStore(s => s.customMembers)
+  const templateMode = launch.template === 'modellaunch'
+  const focusedGroupId = templateMode ? launch.groupId : undefined
+  const shownGroupBy = templateMode ? 'custom' : groupBy
+  const shownCustomGroups = useMemo(() => {
+    if (!templateMode) return customGroups
+    const taskSessions = new Set<string>(storedWorkspaces
+      .filter(workspace => workspace.title === MODEL_LAUNCH_WORKSPACE_TITLE)
+      .flatMap(workspace => workspace.sessionIds))
+    return customGroups.filter(group => group.id === focusedGroupId
+      || customMembers[group.id]?.some(id => taskSessions.has(id)))
+  }, [customGroups, customMembers, focusedGroupId, storedWorkspaces, templateMode])
   const [groupDraft, setGroupDraft] = useState<string | null>(null)
   // Archived sessions are not openable: the row stays visible under the
   // filter but a click explains instead of navigating.
@@ -997,8 +1018,32 @@ export function WorkspaceBrowser({
       currentBlank !== undefined && flatMemberIds.includes(currentBlank) ? currentBlank : undefined,
     )
   }, [currentBlank, flatMemberIds, list.byId, orderBy, orderState, sessionOrderByAccount])
+  const activeOnlyMine = templateMode && onlyMine && actor !== undefined
+  const filteredCustom = useMemo(() => filterCustomGroupsForActor({
+    groups: shownCustomGroups,
+    customMembers,
+    sessionsById: list.byId,
+    actor,
+    onlyMine: activeOnlyMine,
+    currentBlankId: currentBlank,
+  }), [activeOnlyMine, actor, currentBlank, customMembers, list.byId, shownCustomGroups])
+  const filteredFlatMemberIds = useMemo(() => filterUngroupedSessionsForActor(
+    flatMemberIds,
+    list.byId,
+    actor,
+    activeOnlyMine,
+    currentBlank,
+  ), [activeOnlyMine, actor, currentBlank, flatMemberIds, list.byId])
   const { customMemberships, orderedCustomUngroupedSessionIds } = useCustomGroupModels({
-    customGroups, customMembers, flatMemberIds, list, orderBy, orderState, sessionOrderByAccount, currentBlank,
+    customGroups: filteredCustom.groups,
+    customMembers: filteredCustom.customMembers,
+    allMemberIds: flatMemberIds,
+    flatMemberIds: filteredFlatMemberIds,
+    list,
+    orderBy,
+    orderState,
+    sessionOrderByAccount,
+    currentBlank,
   })
   const activeSessionOrders = useMemo<Readonly<Record<string, readonly SessionId[]>>>(() => Object.fromEntries([
     ...orderedWorkspaces.map(workspace => [workspace.workspaceId, workspace.sessionIds] as const),
@@ -1285,52 +1330,62 @@ export function WorkspaceBrowser({
             </div>
           </div>
         )}
-        <div className={clsx(css.headerActions, wide && searchExpanded && css.headerActionsHidden)}>
-          {wide && (
-            <ViewOptionsMenu
-              groupBy={groupBy}
-              orderBy={orderBy}
-              archivedFilter={archivedFilter}
-              onGroupPick={actions.setGroupBy}
-              onOrderPick={pickOrder}
-              onArchivedFilterPick={actions.setArchivedFilter}
-              t={t}
+        {wide && templateMode && (
+          <div
+            className={clsx(css.onlyMineWrap, searchExpanded && css.headerActionsHidden)}
+            data-only-mine-filter=""
+          >
+            <Checkbox
+              checked={onlyMine}
+              onChange={setOnlyMine}
+              label={t('filter.onlyMine')}
+              className={css.onlyMineToggle}
             />
-          )}
-          {/* Adding is the button's one action, so a composition with no
-              picking affordance has nothing to offer here: the region hides the
-              button rather than leaving a dead one in the header. */}
-          {groupBy === 'custom' ? (
-            <Tooltip label={t('group.new')} side="bottom" delayMs={500}>
-              <button
-                type="button"
-                className={css.iconButton}
-                aria-label={t('group.new')}
-                onClick={() => { setGroupDraft('') }}
-              >
-                <IconProjectAddOutlineRegular size={wide ? 16 : 18} />
-              </button>
-            </Tooltip>
-          ) : directoryFlowAvailable && (
-            <Tooltip label={t('workspace.add')} shortcutKeys={addShortcut?.keys} side="bottom" delayMs={500} portal>
-              <button
-                ref={wsPlusRef}
-                type="button"
-                className={css.iconButton}
-                aria-label={t('workspace.add')}
-                aria-keyshortcuts={addShortcut?.aria}
-                onClick={() => {
-                  requestAddWorkspace()
-                }}
-              >
-                <IconProjectAddOutlineRegular size={wide ? 16 : 18} />
-              </button>
-            </Tooltip>
-          )}
-        </div>
-        {/* Actions other packages register, in a cluster of their own that exists only while one is registered. It
-            animates its width with the cluster before it, so it is told how many buttons it holds. */}
-        {headerActions > 0 && (
+          </div>
+        )}
+        {!templateMode && (
+          <div className={clsx(css.headerActions, wide && searchExpanded && css.headerActionsHidden)}>
+            {wide && (
+              <ViewOptionsMenu
+                groupBy={groupBy}
+                orderBy={orderBy}
+                archivedFilter={archivedFilter}
+                onGroupPick={actions.setGroupBy}
+                onOrderPick={pickOrder}
+                onArchivedFilterPick={actions.setArchivedFilter}
+                t={t}
+              />
+            )}
+            {shownGroupBy === 'custom' ? (
+              <Tooltip label={t('group.new')} side="bottom" delayMs={500}>
+                <button
+                  type="button"
+                  className={css.iconButton}
+                  aria-label={t('group.new')}
+                  onClick={() => { setGroupDraft('') }}
+                >
+                  <IconProjectAddOutlineRegular size={wide ? 16 : 18} />
+                </button>
+              </Tooltip>
+            ) : directoryFlowAvailable && (
+              <Tooltip label={t('workspace.add')} shortcutKeys={addShortcut?.keys} side="bottom" delayMs={500} portal>
+                <button
+                  ref={wsPlusRef}
+                  type="button"
+                  className={css.iconButton}
+                  aria-label={t('workspace.add')}
+                  aria-keyshortcuts={addShortcut?.aria}
+                  onClick={() => {
+                    requestAddWorkspace()
+                  }}
+                >
+                  <IconProjectAddOutlineRegular size={wide ? 16 : 18} />
+                </button>
+              </Tooltip>
+            )}
+          </div>
+        )}
+        {!templateMode && headerActions > 0 && (
           <div
             className={clsx(css.headerActions, css.headerActionList, searchExpanded && css.headerActionsHidden)}
             style={{ '--workspace-header-action-count': headerActions } as CSSProperties}
@@ -1356,7 +1411,7 @@ export function WorkspaceBrowser({
         />
       </div>
 
-      {wide && groupBy === 'custom' && groupDraft !== null && (
+      {wide && !templateMode && shownGroupBy === 'custom' && groupDraft !== null && (
         <NewGroupInput
           draft={groupDraft}
           onChange={setGroupDraft}
@@ -1405,41 +1460,48 @@ export function WorkspaceBrowser({
               t={t}
             />
           )
-          : groupBy === 'custom'
+          : shownGroupBy === 'custom'
             ? (
-              <CustomGroupTree
-                useSessionAccess={useSessionAccess}
-                useWorkspaceAccess={useWorkspaceAccess}
-                usePanelInfo={usePanelInfo}
-                list={list}
-                groups={customMemberships}
-                ungroupedSessionIds={orderedCustomUngroupedSessionIds}
-                orderBy={orderBy}
-                rowState={rowState}
-                empty={<EmptySessions rowState={rowState} onLeaveArchivedOnly={leaveArchivedOnly} t={t} />}
-                workspaceReady={workspaceReady}
-                animationResetKey={`${groupBy}/${orderBy}/${archivedFilter}`}
-                useSessionStatus={useSessionStatus}
-                open={guardedOpen}
-                onSessionRenameRequest={requestSessionRename}
-                onAcknowledge={acknowledgeCompletion}
-                renderSlot={renderSlot as CustomGroupTreeProps['renderSlot']}
-                renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
-                useContextMenuOpener={useContextMenuOpener}
-                groupExpansion={groupExpansion}
-                setGroupExpanded={actions.setGroupExpanded}
-                setSessionOrder={saveSessionOrder}
-                moveCustomMember={actions.moveCustomMember}
-                moveCustomGroup={actions.moveCustomGroup}
-                onRenameGroup={renameCustomGroup}
-                onDeleteGroup={deleteCustomGroup}
-                revealSessionId={revealSessionId}
-                onSessionRevealed={acknowledgeSessionReveal}
-                home={home}
-                t={t}
-              />
+              <>
+                {focusedGroupId !== undefined && !customGroups.some(group => group.id === focusedGroupId)
+                  && <div className={css.empty}>{t('group.launchMissing')}</div>}
+                <CustomGroupTree
+                  useSessionAccess={useSessionAccess}
+                  useWorkspaceAccess={useWorkspaceAccess}
+                  useRemoteAccess={useRemoteAccess}
+                  usePanelInfo={usePanelInfo}
+                  list={list}
+                  groups={customMemberships}
+                  ungroupedSessionIds={orderedCustomUngroupedSessionIds}
+                  templateMode={templateMode}
+                  orderBy={orderBy}
+                  rowState={rowState}
+                  empty={<EmptySessions rowState={rowState} onLeaveArchivedOnly={leaveArchivedOnly} t={t} />}
+                  workspaceReady={workspaceReady}
+                  animationResetKey={`${shownGroupBy}/${orderBy}/${archivedFilter}/${activeOnlyMine ? 'mine' : 'all'}`}
+                  useSessionStatus={useSessionStatus}
+                  open={guardedOpen}
+                  onSessionRenameRequest={requestSessionRename}
+                  onAcknowledge={acknowledgeCompletion}
+                  renderSlot={renderSlot as CustomGroupTreeProps['renderSlot']}
+                  renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
+                  useContextMenuOpener={useContextMenuOpener}
+                  groupExpansion={groupExpansion}
+                  setGroupExpanded={actions.setGroupExpanded}
+                  setSessionOrder={saveSessionOrder}
+                  moveCustomMember={actions.moveCustomMember}
+                  moveCustomGroup={actions.moveCustomGroup}
+                  onRenameGroup={renameCustomGroup}
+                  onDeleteGroup={deleteCustomGroup}
+                  onCreateInGroup={(groupId) => { startSession(undefined, { groupId }) }}
+                  revealSessionId={revealSessionId}
+                  onSessionRevealed={acknowledgeSessionReveal}
+                  home={home}
+                  t={t}
+                />
+              </>
             )
-            : groupBy === 'flat'
+            : shownGroupBy === 'flat'
               ? (
                 <FlatList
                   useSessionAccess={useSessionAccess}

@@ -53,6 +53,7 @@ import type { SessionActivity, WorkspaceId, WorkspaceView } from '@deepseek-ai/d
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
 import type { WorkspaceShortcutState } from '../shortcuts.ts'
+import type { WorkspaceLaunch } from '../launch.ts'
 import type { StartSessionOptions } from '../navigation.ts'
 import type {} from './toast.ts'
 import type { createWorkspaceViewStore } from '../stores.ts'
@@ -345,6 +346,8 @@ export type WorkspaceBrowserInjected = {
   hooks: DirectoryPickingInjected['hooks'] & {
     /** Number of entries in the header's action list; the header renders the list only while it holds one. */
     headerActionCount: HostObservable<number>
+    /** Current group and template, including navigation within the page. */
+    launch: HostObservable<WorkspaceLaunch>
     workspaceActionRequest: HostObservable<WorkspaceActionRequest | null>
     /** Instance id of the element that opened the shared context menu. */
     contextMenuOpener: HostObservable<string | null>
@@ -357,7 +360,13 @@ export type WorkspaceBrowserInjected = {
     hostInfo: HostObservable<RemoteHostFacts>
     workspaceShortcuts: HostObservable<WorkspaceShortcutState>
     shortcuts: HostObservable<readonly ShortcutCatalogEntry[]>
+    /** Whether `template=modellaunch` currently filters the sidebar to the active actor. */
+    onlyMine: HostObservable<boolean>
+    /** Normalized operator email prefix on `template=modellaunch` pages, or undefined when unset. */
+    actor: HostObservable<string | undefined>
   }
+  /** Persist and publish the operator's "Only mine" sidebar filter toggle. */
+  setOnlyMine: (next: boolean) => void
   /** Open the browser search and focus its input. */
   requestSearch: () => void
   /** Request the existing directory picker. */

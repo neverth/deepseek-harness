@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
-import { IconChevronDownOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { IconChevronDownOutlineRegular, IconFolderCloseRegular, Toast } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import { workspaceDisplayTitle } from '@deepseek-ai/dsh-api-workspace-controller/default-workspace'
 import type { ConversationContentProps, ConversationViewsProps, InputZone } from '../contract/slots.ts'
 import { HeroShell, WorkspaceChip, workspaceLabel } from './EmptyHero.tsx'
+import { MODEL_LAUNCH_FILLED_TOAST, ModelLaunchModal } from './ModelLaunchModal.tsx'
 import css from './ConversationRoot.module.css'
 
 function ConversationSessionView({ renderSlot }: ConversationViewsProps) {
@@ -26,8 +27,8 @@ const MOBILE_MAX = 768
 export function ConversationContent(props: ConversationContentProps) {
   const {
     sessionId, phase, hero, useSession, useSessions, useSessionStatus,
-    useWorkspaces, useInput, useComposerBlock, useWorkspaceMark, renderSlot, renderSlotChain,
-    moveDraft, t, useFactorySlot,
+    useWorkspaces, useInput, useComposerBlock, useWorkspaceMark, useLaunch, useLaunchGroup, renderSlot, renderSlotChain,
+    moveDraft, prefillPrompt, startFreshSession, t, useFactorySlot,
   } = props
   const session = useSession(snapshot => snapshot)
   const Views = useFactorySlot('views', ConversationSessionView)
@@ -45,6 +46,8 @@ export function ConversationContent(props: ConversationContentProps) {
 
   const [pickerOpen, setPickerOpen] = useState(false)
   const [pendingWorkspaceId, setPendingWorkspaceId] = useState<WorkspaceId | undefined>()
+  const [modelLaunchOpen, setModelLaunchOpen] = useState(false)
+  const [prefillToastSeq, setPrefillToastSeq] = useState(0)
   const pickerAnchor = useRef<HTMLButtonElement>(null)
   const [mobile, setMobile] = useState(false)
   const [composerOpen, setComposerOpen] = useState(false)
@@ -195,6 +198,12 @@ export function ConversationContent(props: ConversationContentProps) {
   // bar is ONE session-maybe slot rendered unconditionally — inert is a prop,
   // not a different tree, so the textarea DOM survives the transition.
   const inert = sessionId === undefined || (hero && chipTitle === undefined)
+  // A templated launch drops the model-launch chrome. Its home form (no group)
+  // also fixes the Workspace and offers ready-made task prompts.
+  const launch = useLaunch(state => state)
+  const launchGroup = useLaunchGroup(state => state)
+  const templateMode = launch.template === 'modellaunch'
+  const templateHome = templateMode && launch.groupId === undefined
   // A raised block is the same inert posture with the blocker's own reason:
   // one disabled textarea, never a second tree. The no-workspace state wins
   // when both hold — picking a workspace is the earlier prerequisite.
@@ -219,10 +228,54 @@ export function ConversationContent(props: ConversationContentProps) {
 
   const composerBar = (
     <div className={clsx(css.composerStack, hero && css.composerHero)}>
-      {hero && <HeroShell t={t} renderSlot={renderSlot} headline={props.headline} standalone={props.variant !== 'embedded'} />}
-      {hero && heroWorkspaceRow}
+      {hero && (
+        <HeroShell
+          t={t}
+          renderSlot={renderSlot}
+          headline={props.headline}
+          standalone={props.variant !== 'embedded'}
+          brand={!templateMode}
+        />
+      )}
+      {hero && !templateHome && heroWorkspaceRow}
+      {hero && templateMode && !templateHome && launchGroup !== null && (
+        <div className={css.groupContextBanner} data-group-context-banner="">
+          <div className={css.groupContextLead}>
+            <IconFolderCloseRegular className={css.groupContextIcon} size={16} />
+            <div className={css.groupContextText}>
+              <div className={css.groupContextTitle}>
+                {launchGroup.creator !== undefined
+                  ? t('hero.groupContext.titleWithCreator', { name: launchGroup.name, creator: launchGroup.creator })
+                  : t('hero.groupContext.title', { name: launchGroup.name })}
+              </div>
+              <div className={css.groupContextDetail}>{t('hero.groupContext.detail')}</div>
+            </div>
+          </div>
+          <button
+            type="button"
+            className={css.groupContextSwitch}
+            onClick={() => { startFreshSession() }}
+          >
+            {t('hero.groupContext.switchFresh')}
+          </button>
+        </div>
+      )}
       {zone !== undefined && renderSlot('conversation.input.dock', zone)}
       {inputBar}
+      {hero && templateHome && (
+        <section className={css.recommendations} aria-label={t('hero.recommend.title')}>
+          <div className={css.recommendationsTitle}>{t('hero.recommend.title')}</div>
+          <button
+            type="button"
+            className={css.recommendationCard}
+            onClick={() => { setModelLaunchOpen(true) }}
+          >
+            <span className={css.recommendationName}>{t('hero.recommend.modelLaunch.title')}</span>
+            <span className={css.recommendationTag}>{t('hero.recommend.modelLaunch.tag')}</span>
+            <span className={css.recommendationReason}>{t('hero.recommend.modelLaunch.description')}</span>
+          </button>
+        </section>
+      )}
     </div>
   )
 
@@ -282,6 +335,25 @@ export function ConversationContent(props: ConversationContentProps) {
         </button>
       )}
       <WidthControls container={body} phase={phase} />
+      <ModelLaunchModal
+        open={modelLaunchOpen}
+        onClose={() => { setModelLaunchOpen(false) }}
+        onConfirm={(prompt) => {
+          prefillPrompt(prompt)
+          setModelLaunchOpen(false)
+          setPrefillToastSeq(seq => seq + 1)
+        }}
+      />
+      {prefillToastSeq > 0 && (
+        <Toast
+          key={prefillToastSeq}
+          tone="success"
+          text={MODEL_LAUNCH_FILLED_TOAST}
+          anchor={body}
+          holdMs={4000}
+          onDone={() => { setPrefillToastSeq(0) }}
+        />
+      )}
     </div>
   )
 }

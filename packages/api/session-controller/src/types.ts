@@ -20,6 +20,16 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
     /** Eligible latest failed turn/end for an empty prompt, or null. */
     conversationContinuation: SessionSeq | null
     /**
+     * Sender recorded on the first human-authored prompt carrying a sender
+     * label, or null when no prompt in the Session has recorded one.
+     */
+    sessionInitiator: string | null
+    /**
+     * Distinct senders recorded on human-authored prompts in this Session, in
+     * first-seen order.
+     */
+    sessionParticipants: readonly string[]
+    /**
      * Image-intake limits enforced by the Session prompt endpoint. Boot
      * constant, excluded from Session summary payloads: every Session shares
      * it, so a list row would repeat one host-wide fact.
@@ -256,6 +266,8 @@ export interface SessionForkRequest {
   readonly atSeq?: number
   /** False asks the Host to check for required migration before forking. Defaults to true. */
   readonly allowMigration?: boolean
+  /** Optional human operator label (for example an email prefix) who initiated this fork. */
+  readonly sender?: string
 }
 
 /** Identity of a newly forked Session. */
@@ -272,6 +284,8 @@ export interface SessionPromptRequest {
   /** Non-whitespace text or attachments; an empty array continues an eligible failed idle Session. */
   readonly content: readonly PromptContentPart[]
   readonly clientTimeZone?: string
+  /** Optional human sender label (for example an email prefix) persisted on the message source. */
+  readonly sender?: string
 }
 
 /** Receipt after one prompt enters the target Agent inbox. */
@@ -321,13 +335,14 @@ export type SessionRequestId = Branded<'session-request-id'>
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
     /**
-     * Browser prompt correlation, optional Host-validated time zone, and the
-     * caller that submitted the prompt. `principal` is written only for a
-     * caller other than the owner, so an absent `principal` means the owner.
+     * Browser prompt correlation, optional Host-validated time zone, optional
+     * sender label, and the caller that submitted the prompt. `principal` is
+     * written only for a caller other than the owner, so an absent `principal`
+     * means the owner.
      */
-    'user-rpc': { kind: 'user'; rpcId: SessionRequestId; clientTimeZone?: string; principal?: Principal }
+    'user-rpc': { kind: 'user'; rpcId: SessionRequestId; clientTimeZone?: string; principal?: Principal; sender?: string }
     /** Empty retry user message with browser prompt correlation and caller metadata. */
-    'retry-rpc': { kind: 'retry'; rpcId: SessionRequestId; clientTimeZone?: string; principal?: Principal }
+    'retry-rpc': { kind: 'retry'; rpcId: SessionRequestId; clientTimeZone?: string; principal?: Principal; sender?: string }
   }
 }
 

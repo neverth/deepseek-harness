@@ -22,9 +22,10 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import clsx from 'clsx'
 import {
-  FishLogo, IconAppsAddOutlineRegular, IconNewChatOutlineMedium, IconNewChatOutlineRegular,
-  IconPanelLeftOutlineRegular, IconPinFillRegular, focusWithoutRing, isBehindModal, isDarwinDesktop, Menu, ShortcutKeys, Toast,
-  Tooltip, useModalLayer, writeClipboard,
+  FishLogo, IconAppsAddOutlineRegular, IconChevronLeftOutlineRegular, IconFolderCloseRegular,
+  IconNewChatOutlineMedium, IconNewChatOutlineRegular, IconPanelLeftOutlineRegular, IconPinFillRegular,
+  IconPlusOutlineMedium, IconPlusOutlineRegular, focusWithoutRing, isBehindModal, isDarwinDesktop, Menu, ShortcutKeys,
+  Toast, Tooltip, useModalLayer, writeClipboard,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsRenderFactories, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {
@@ -37,6 +38,9 @@ import css from './SidebarRoot.module.css'
 
 /** Wide-content unmount delay; matches the 150ms wide-content fade-out. */
 const COLLAPSE_SETTLE_MS = 150
+
+/** Official panel id for the Automation tasks entry, kept visible in modellaunch. */
+const SCHEDULES_PANEL_ID = 'schedules'
 
 /** Format complete-build metadata for the local brand badge. */
 function localBuildVersion(): string | undefined {
@@ -59,7 +63,7 @@ type PanelRowProps =
 /** Analytics category of an official panel; other panels are never reported. */
 function officialEntry(id: string): 'plugin' | 'cron' | undefined {
   if (id === 'plugins') return 'plugin'
-  return id === 'schedules' ? 'cron' : undefined
+  return id === SCHEDULES_PANEL_ID ? 'cron' : undefined
 }
 
 /** Each panel row subscribes only to its own selection state. */
@@ -150,12 +154,15 @@ export function SidebarRoot({
   drawer,
   animating,
   startSession,
+  startFreshSession,
   toggleSidebar,
   selectPanel,
   setPinned,
   trackEntryClick,
   useRemoteAccess,
   usePanels,
+  useLaunch,
+  useLaunchGroup,
   useEntryPins,
   useEntryActions,
   useShortcuts,
@@ -165,9 +172,26 @@ export function SidebarRoot({
   renderFactorySlot,
 }: SidebarRootComponentProps) {
   const panels = usePanels(snapshot => snapshot)
+  const launch = useLaunch(state => state)
+  const launchGroup = useLaunchGroup(state => state)
+  // A templated launch is a dedicated view of one hand-made group, or the
+  // model-launch home when the URL names no group: drop other panel launchers,
+  // deployment switch, and settings entry while retaining Automation tasks.
+  const templateMode = launch.template === 'modellaunch'
+  const grouped = templateMode && launch.groupId !== undefined
+  const newSessionLabel = templateMode ? t('session.fresh') : t('session.new.label')
+  const newSessionTooltip = templateMode ? t('session.fresh.tooltip') : newSessionLabel
+  const inGroupTooltip = launchGroup !== null
+    ? t('session.inGroup.tooltipNamed', { name: launchGroup.name })
+    : t('session.inGroup.tooltip')
   const unpinned = useEntryPins(ids => ids)
   const activePanelId = usePanelInfo(info => info.activePanelId)
   const hasEntryActions = useEntryActions(registered => registered)
+  const visiblePanels = templateMode
+    ? panels.filter(({ id }) => id === SCHEDULES_PANEL_ID)
+    : panels.filter(({ id }) => id === FIXED_PANEL_ID || !hasEntryActions || !unpinned.includes(id))
+  const showPanelMore = !templateMode && hasEntryActions
+  const showPanelNav = templateMode ? visiblePanels.length > 0 : panels.length > 0
   const shortcut = useShortcuts(rows => rows.find(row => row.id === 'sidebar.left.toggle'))
   const newShortcut = useShortcuts(rows => rows.find(row => row.id === 'session.new'))
   // A page whose access snapshot excludes starting a Session offers no New Session affordance.
@@ -189,9 +213,10 @@ export function SidebarRoot({
     () => ({ useSectionScroller: scrollHandoff.useSectionScroller }), [scrollHandoff],
   )
   // The Windows titlebar hosts the New Session controls while the sidebar is collapsed.
-  const openNewSession = (): void => {
+  const openNewSession = (fresh = templateMode): void => {
     trackEntryClick({ menu_name: 'new_session', position: windowsTitlebar && collapsed ? 'titlebar' : 'sidebar' })
-    startSession()
+    if (fresh) startFreshSession()
+    else startSession()
   }
   // The Windows caption menus occupy the strip to the right of these controls
   // (that is what --dsh-windows-menu-start reserves), so a right-side bubble
@@ -271,7 +296,7 @@ export function SidebarRoot({
         aria-keyshortcuts={shortcut?.aria}
         onClick={() => { toggleSidebar() }}
       >
-        {!wide && !windowsTitlebar && (
+        {!wide && !windowsTitlebar && !templateMode && (
           <span className={css.railMark} aria-hidden="true">
             {renderSlot('sidebar.brand.mark', { size: 24 }, { fallback: <FishLogo size={24} /> })}
           </span>
@@ -312,7 +337,7 @@ export function SidebarRoot({
             (the drag-row controls rule would subtract a button);
             the collapsed rail's logo is the expand toggle below instead.
             Mouse clicks on the local-build fallbacks copy the version instead. */}
-        {wide && (() => {
+        {wide && !templateMode && (() => {
           const identity = (
             <span className={css.brandIdentity} aria-hidden="true">
               <span className={css.brandMark}>
@@ -353,27 +378,98 @@ export function SidebarRoot({
               </button>
             )
         })()}
+        {wide && templateMode && (
+          <a
+            href="https://mlt.gf.bytedance.net/"
+            target="_top"
+            className={clsx(css.backMlt, css.wide)}
+            data-back-to-mlt=""
+          >
+            <IconChevronLeftOutlineRegular size={14} />
+            <span>{t('modellaunch.backToMlt')}</span>
+          </a>
+        )}
         {!darwinDesktop && toggle}
       </div>
 
       {/* The label fades before the hover/focus shortcut, including on translucent backgrounds. */}
-      {canStartSession && (
+      {canStartSession && grouped && (
+        <>
+          <div className={clsx(css.newSessionRow, css.splitSessionRow)}>
+            <Tooltip
+              label={t('session.fresh.tooltip')}
+              delayMs={500}
+              side={wide ? 'bottom' : captionTooltipSide}
+            >
+              <button
+                type="button"
+                className={clsx(css.newSession, css.splitSessionBtn, css.freshPrimaryBtn)}
+                aria-label={t('session.fresh')}
+                onClick={() => { openNewSession(true) }}
+              >
+                <span className={css.splitSessionContent}>
+                  {wide
+                    ? <IconPlusOutlineMedium size={14} />
+                    : <IconPlusOutlineRegular size={windowsTitlebar ? 16 : 18} />}
+                  {wide && <span className={clsx(css.splitSessionLabel, css.wide)}>{t('session.fresh')}</span>}
+                </span>
+              </button>
+            </Tooltip>
+            <Tooltip
+              label={inGroupTooltip}
+              delayMs={500}
+              side={wide ? 'bottom' : captionTooltipSide}
+            >
+              <button
+                type="button"
+                className={clsx(css.newSession, css.splitSessionBtn)}
+                aria-label={t('session.inGroup')}
+                onClick={() => { openNewSession(false) }}
+              >
+                <span className={css.splitSessionContent}>
+                  {wide
+                    ? <IconNewChatOutlineMedium size={14} />
+                    : <IconNewChatOutlineRegular size={windowsTitlebar ? 16 : 18} />}
+                  {wide && <span className={clsx(css.splitSessionLabel, css.wide)}>{t('session.inGroup')}</span>}
+                </span>
+              </button>
+            </Tooltip>
+          </div>
+          {wide && launchGroup !== null && (
+            <div
+              className={clsx(css.activeGroupHint, css.wide)}
+              title={t('session.activeGroup', { name: launchGroup.name })}
+              data-active-group-hint=""
+            >
+              <IconFolderCloseRegular size={12} />
+              <span className={css.activeGroupHintText}>{t('session.activeGroup', { name: launchGroup.name })}</span>
+            </div>
+          )}
+        </>
+      )}
+      {canStartSession && !grouped && (
         <div className={css.newSessionRow}>
           {renderSlot('sidebar.session.action', { wide }, {
             children: (
-              <Tooltip label={t('session.new.label')} shortcutKeys={newShortcut?.keys} delayMs={500} side={captionTooltipSide} disabled={wide}>
+              <Tooltip
+                label={newSessionTooltip}
+                shortcutKeys={newShortcut?.keys}
+                delayMs={500}
+                side={wide && templateMode ? 'bottom' : captionTooltipSide}
+                disabled={wide && !templateMode}
+              >
                 <button
                   type="button"
                   className={css.newSession}
-                  aria-label={t('session.new.label')}
+                  aria-label={newSessionLabel}
                   aria-keyshortcuts={newShortcut?.aria}
-                  onClick={openNewSession}
+                  onClick={() => { openNewSession() }}
                 >
                   <span className={css.newSessionLabelMask}><span className={css.newSessionContent}>
                     {wide
                       ? <IconNewChatOutlineMedium size={14} />
                       : <IconNewChatOutlineRegular size={windowsTitlebar ? 16 : 18} />}
-                    {wide && <span className={clsx(css.newSessionLabel, css.wide)}>{t('session.new')}</span>}
+                    {wide && <span className={clsx(css.newSessionLabel, css.wide)}>{templateMode ? newSessionLabel : t('session.new')}</span>}
                   </span></span>
                   {wide && newShortcut !== undefined && newShortcut.keys.length > 0 && <span className={css.newSessionShortcut} aria-hidden="true">
                     <ShortcutKeys keys={newShortcut.keys} />
@@ -391,9 +487,9 @@ export function SidebarRoot({
           className={css.scrollArea}
           data-sidebar-scrollport={wide ? '' : undefined}
         >
-          {panels.length > 0 && (
+          {showPanelNav && (
             <nav className={css.panelList} aria-label={t('panels.label')}>
-              {panels.filter(({ id }) => id === FIXED_PANEL_ID || !hasEntryActions || !unpinned.includes(id)).map(({ id, label }) => (
+              {visiblePanels.map(({ id, label }) => (
                 <PanelRow
                   key={id}
                   id={id}
@@ -401,7 +497,7 @@ export function SidebarRoot({
                   wide={wide}
                   unpinLabel={t('panels.unpin', { name: label })}
                   unpinTooltip={t('panels.unpinTooltip')}
-                  canUnpin={hasEntryActions && id !== FIXED_PANEL_ID}
+                  canUnpin={showPanelMore && id !== FIXED_PANEL_ID}
                   setPinned={setPinned}
                   usePanelInfo={usePanelInfo}
                   selectPanel={selectPanel}
@@ -409,7 +505,7 @@ export function SidebarRoot({
                   renderFactorySlot={renderFactorySlot}
                 />
               ))}
-              {hasEntryActions && (
+              {showPanelMore && (
                 <PanelMoreMenu
                   wide={wide}
                   label={t('panels.more')}
@@ -443,7 +539,7 @@ export function SidebarRoot({
           {renderSlot('sidebar.footer.action', { wide })}
         </div>
         <div className={css.settingsArea}>
-          {renderSlot('sidebar.settings', { wide })}
+          {!templateMode && renderSlot('sidebar.settings', { wide })}
         </div>
       </div>
     </div>

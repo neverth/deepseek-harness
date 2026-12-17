@@ -57,6 +57,12 @@ type LayoutInfo = {
    * or a report its occupant marked instant.
    */
   rightbarInstant: boolean
+  /**
+   * Rendered plugin-column width beside the transcript, including borders.
+   * Zero means absent; a positive width confines the right-panel overlay to
+   * the remaining conversation space.
+   */
+  conversationRail: number
 }
 
 /**
@@ -72,6 +78,7 @@ type LayoutActions = {
   setRightbar: (draft: LayoutState, px: number) => void
   openRightbar: (draft: LayoutState, track: boolean, fullscreen: boolean, instant?: boolean) => void
   closeRightbar: (draft: LayoutState, instant?: boolean) => void
+  setConversationRail: (draft: LayoutState, width: number) => void
 }
 
 /** The width preferences saved across reloads. */
@@ -123,6 +130,7 @@ export function createLayoutStore(saved?: unknown): EngineStoreHandle<LayoutStat
         rightbarTrack: false,
         rightbarFullscreen: false,
         rightbarInstant: false,
+        conversationRail: 0,
       },
     }),
     actions: {
@@ -178,6 +186,9 @@ export function createLayoutStore(saved?: unknown): EngineStoreHandle<LayoutStat
         d.layoutInfo.rightbarShown = false
         d.layoutInfo.rightbarTrack = false
         d.layoutInfo.rightbarFullscreen = false
+      },
+      setConversationRail: (d, width: number) => {
+        d.layoutInfo.conversationRail = width
       },
     },
   })

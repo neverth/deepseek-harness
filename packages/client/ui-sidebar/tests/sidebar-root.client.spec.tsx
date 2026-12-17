@@ -3,7 +3,7 @@ import { contextMenuHook, responsiveHooks, themeHooks } from '@deepseek-ai/dsh-c
 import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ShortcutCatalogEntry, ShortcutCommandId } from '@deepseek-ai/dsh-client-shortcuts/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { Menu, Modal, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { allowAllAccess, makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import type { ReactNode } from 'react'
@@ -46,21 +46,29 @@ function makeHeaderProps(): HeaderLeadingControlsProps {
     useSessions: neverHook, useSessionStatus, useSessionRetainInfo: neverHook,
     usePanelInfo, useResource, useWorkspaces: neverHook, ...allowAllAccess,
     usePanels: selector => selector([]), useShortcuts: selector => selector([]),
+    useLaunch: selector => selector({ groupId: undefined, template: undefined }),
+    useLaunchGroup: selector => selector(null),
     useEntryPins: selector => selector([]), useEntryActions: selector => selector(false),
     selectPanel: vi.fn(), setPinned: vi.fn(), toggleSidebar: vi.fn(),
-    startSession: vi.fn(), trackEntryClick: vi.fn(), t,
+    startSession: vi.fn(), startFreshSession: vi.fn(), trackEntryClick: vi.fn(), t,
   }
 }
 
-function mountShell({ collapsed = false, width = 300, drawer = false, shortcuts = [], panels = [], content }: {
+function mountShell({
+  collapsed = false, width = 300, drawer = false, shortcuts = [], panels = [], content, useLaunch, useLaunchGroup, startFreshSession,
+}: {
   collapsed?: boolean
   width?: number
   drawer?: boolean
   shortcuts?: readonly ShortcutCatalogEntry[]
   panels?: readonly SidebarPanelMetadata[]
   content?: ReactNode
+  useLaunch?: SidebarRootComponentProps['useLaunch']
+  useLaunchGroup?: SidebarRootComponentProps['useLaunchGroup']
+  startFreshSession?: SidebarRootComponentProps['startFreshSession']
 } = {}) {
   const startSession = vi.fn()
+  const freshSession = startFreshSession ?? vi.fn()
   const toggleSidebar = vi.fn()
   const trackEntryClick = vi.fn<SidebarRootComponentProps['trackEntryClick']>()
   let regionOwner: SidebarSectionOwnerProps | undefined
@@ -78,11 +86,13 @@ function mountShell({ collapsed = false, width = 300, drawer = false, shortcuts 
       collapsed={current.collapsed} width={current.width}
       useSessions={neverHook} useSessionStatus={useSessionStatus} useSessionRetainInfo={neverHook}
       usePanelInfo={usePanelInfo} selectPanel={() => {}} usePanels={selector => selector(panels)} useEntryPins={selector => selector([])}
+      useLaunch={useLaunch ?? (selector => selector({ groupId: undefined, template: undefined }))}
+      useLaunchGroup={useLaunchGroup ?? (selector => selector(null))}
       useEntryActions={selector => selector(false)} setPinned={vi.fn()}
       useShortcuts={selector => selector(shortcuts)}
       useContextMenu={contextMenuHook()} {...responsiveHooks()} {...themeHooks()} useResource={useResource} useWorkspaces={neverHook}
       {...allowAllAccess}
-      startSession={startSession} toggleSidebar={toggleSidebar} trackEntryClick={trackEntryClick} t={t}
+      startSession={startSession} startFreshSession={freshSession} toggleSidebar={toggleSidebar} trackEntryClick={trackEntryClick} t={t}
       renderFactorySlot={() => null}
       renderSlot={((
         key: string,
@@ -198,12 +208,15 @@ describe('SidebarRoot shell', () => {
     expect(Array.from(expanded.querySelectorAll('kbd'), key => key.textContent)).toEqual(['Ctrl', 'N'])
     cleanup()
     document.documentElement.dataset.platform = 'darwin'
-    render(<HeaderLeadingControls toggleSidebar={vi.fn()} startSession={vi.fn()} selectPanel={vi.fn()} trackEntryClick={vi.fn()} t={t}
+    render(<HeaderLeadingControls
+      toggleSidebar={vi.fn()} startSession={vi.fn()} startFreshSession={vi.fn()}
+      selectPanel={vi.fn()} trackEntryClick={vi.fn()} t={t}
       usePanelInfo={neverHook} useSessions={neverHook} useSessionStatus={neverHook}
       useSessionRetainInfo={neverHook} useContextMenu={contextMenuHook()} useResource={useResource} useWorkspaces={neverHook}
       {...responsiveHooks()} {...themeHooks()}
       {...allowAllAccess}
       usePanels={select => select([])} useEntryPins={select => select([])}
+      useLaunch={select => select({ groupId: undefined, template: undefined })} useLaunchGroup={select => select(null)}
       useEntryActions={select => select(false)} setPinned={vi.fn()} useShortcuts={select => select([shortcut])} />)
     const button = screen.getByRole('button', { name: 'New session' })
     expect(screen.getByRole('button', { name: 'Open sidebar' }).hasAttribute('data-sidebar-opener')).toBe(true)
@@ -247,12 +260,13 @@ describe('SidebarRoot shell', () => {
       collapsed={false} width={300} drawer={false} animating={false}
       useSessions={neverHook} useSessionStatus={useSessionStatus} useSessionRetainInfo={neverHook}
       usePanelInfo={usePanelInfo} selectPanel={() => {}} usePanels={selector => selector([])} useEntryPins={selector => selector([])}
+      useLaunch={selector => selector({ groupId: undefined, template: undefined })} useLaunchGroup={selector => selector(null)}
       useEntryActions={selector => selector(false)} setPinned={vi.fn()}
       useShortcuts={selector => selector([])}
       useContextMenu={contextMenuHook()} {...responsiveHooks()} {...themeHooks()} useResource={useResource} useWorkspaces={neverHook}
       {...allowAllAccess}
       useRemoteAccess={useRemoteAccess}
-      startSession={startSession} toggleSidebar={toggleSidebar} trackEntryClick={vi.fn()} t={t}
+      startSession={startSession} startFreshSession={vi.fn()} toggleSidebar={toggleSidebar} trackEntryClick={vi.fn()} t={t}
       renderFactorySlot={() => null}
       renderSlot={((key: string) => {
         if (key === 'sidebar.brand.mark') return <span data-testid="brand-mark">M</span>
@@ -280,11 +294,12 @@ describe('SidebarRoot shell', () => {
       collapsed={false} width={300}
       useSessions={neverHook} useSessionStatus={useSessionStatus} useSessionRetainInfo={neverHook}
       usePanelInfo={usePanelInfo} selectPanel={() => {}} usePanels={selector => selector([])} useEntryPins={selector => selector([])}
+      useLaunch={selector => selector({ groupId: undefined, template: undefined })} useLaunchGroup={selector => selector(null)}
       useEntryActions={selector => selector(false)} setPinned={vi.fn()}
       useShortcuts={selector => selector([])}
       useContextMenu={contextMenuHook()} {...responsiveHooks()} {...themeHooks()} useResource={useResource} useWorkspaces={neverHook}
       {...allowAllAccess}
-      startSession={vi.fn()} toggleSidebar={vi.fn()} trackEntryClick={vi.fn()} t={t}
+      startSession={vi.fn()} startFreshSession={vi.fn()} toggleSidebar={vi.fn()} trackEntryClick={vi.fn()} t={t}
       renderFactorySlot={() => null}
       renderSlot={((_key: string, _owner: unknown, options?: { fallback?: ReactNode }) =>
         options?.fallback ?? null) as SidebarRootComponentProps['renderSlot']}
@@ -305,11 +320,12 @@ describe('SidebarRoot shell', () => {
       collapsed={false} width={300}
       useSessions={neverHook} useSessionStatus={useSessionStatus} useSessionRetainInfo={neverHook}
       usePanelInfo={usePanelInfo} selectPanel={() => {}} usePanels={selector => selector([])} useEntryPins={selector => selector([])}
+      useLaunch={selector => selector({ groupId: undefined, template: undefined })} useLaunchGroup={selector => selector(null)}
       useEntryActions={selector => selector(false)} setPinned={vi.fn()}
       useShortcuts={selector => selector([])}
       useContextMenu={contextMenuHook()} {...responsiveHooks()} {...themeHooks()} useResource={useResource} useWorkspaces={neverHook}
       {...allowAllAccess}
-      startSession={vi.fn()} toggleSidebar={vi.fn()} trackEntryClick={vi.fn()} t={t}
+      startSession={vi.fn()} startFreshSession={vi.fn()} toggleSidebar={vi.fn()} trackEntryClick={vi.fn()} t={t}
       renderFactorySlot={() => null}
       renderSlot={((_key: string, _owner: unknown, options?: { fallback?: ReactNode }) =>
         options?.fallback ?? null) as SidebarRootComponentProps['renderSlot']}
@@ -334,11 +350,12 @@ describe('SidebarRoot shell', () => {
       collapsed={false} width={300} drawer={false} animating={false}
       useSessions={neverHook} useSessionStatus={useSessionStatus} useSessionRetainInfo={neverHook}
       usePanelInfo={usePanelInfo} selectPanel={() => {}} usePanels={selector => selector([])} useEntryPins={selector => selector([])}
+      useLaunch={selector => selector({ groupId: undefined, template: undefined })} useLaunchGroup={selector => selector(null)}
       useEntryActions={selector => selector(false)} setPinned={vi.fn()}
       useShortcuts={selector => selector([])}
       useContextMenu={contextMenuHook()} {...responsiveHooks()} {...themeHooks()} useResource={useResource} useWorkspaces={neverHook}
       {...allowAllAccess}
-      startSession={startSession} toggleSidebar={vi.fn()} trackEntryClick={trackEntryClick} t={t}
+      startSession={startSession} startFreshSession={vi.fn()} toggleSidebar={vi.fn()} trackEntryClick={trackEntryClick} t={t}
       renderFactorySlot={() => null}
       renderSlot={((_key: string, _owner: unknown, options?: { fallback?: ReactNode }) =>
         options?.fallback ?? null) as SidebarRootComponentProps['renderSlot']}
@@ -386,11 +403,12 @@ describe('SidebarRoot shell', () => {
       collapsed={false} width={300}
       useSessions={neverHook} useSessionStatus={useSessionStatus} useSessionRetainInfo={neverHook}
       usePanelInfo={usePanelInfo} selectPanel={() => {}} usePanels={selector => selector([])} useEntryPins={selector => selector([])}
+      useLaunch={selector => selector({ groupId: undefined, template: undefined })} useLaunchGroup={selector => selector(null)}
       useEntryActions={selector => selector(false)} setPinned={vi.fn()}
       useShortcuts={selector => selector([])}
       useContextMenu={contextMenuHook()} {...responsiveHooks()} {...themeHooks()} useResource={useResource} useWorkspaces={neverHook}
       {...allowAllAccess}
-      startSession={vi.fn()} toggleSidebar={vi.fn()} trackEntryClick={vi.fn()} t={t}
+      startSession={vi.fn()} startFreshSession={vi.fn()} toggleSidebar={vi.fn()} trackEntryClick={vi.fn()} t={t}
       renderFactorySlot={() => null}
       renderSlot={((_key: string, _owner: unknown, options?: { fallback?: ReactNode }) =>
         options?.fallback ?? null) as SidebarRootComponentProps['renderSlot']}
@@ -458,11 +476,12 @@ describe('SidebarRoot shell', () => {
       collapsed width={56}
       useSessions={neverHook} useSessionStatus={useSessionStatus} useSessionRetainInfo={neverHook}
       usePanelInfo={usePanelInfo} selectPanel={() => {}} usePanels={selector => selector([])} useEntryPins={selector => selector([])}
+      useLaunch={selector => selector({ groupId: undefined, template: undefined })} useLaunchGroup={selector => selector(null)}
       useEntryActions={selector => selector(false)} setPinned={vi.fn()}
       useShortcuts={selector => selector([])}
       useContextMenu={contextMenuHook()} {...responsiveHooks()} {...themeHooks()} useResource={useResource} useWorkspaces={neverHook}
       {...allowAllAccess}
-      startSession={vi.fn()} toggleSidebar={vi.fn()} trackEntryClick={vi.fn()} t={t}
+      startSession={vi.fn()} startFreshSession={vi.fn()} toggleSidebar={vi.fn()} trackEntryClick={vi.fn()} t={t}
       renderFactorySlot={() => null}
       renderSlot={((key: string) => key === 'sidebar.toggle.badge'
         ? <Tooltip label="Update — V1.2.3"><span data-testid="badge" /></Tooltip>
@@ -774,4 +793,108 @@ it.each([false, true])('moves hidden sidebar focus only to an available opener (
   const expected = hasOpener ? screen.getByRole('button', { name: 'Open navigation' }) : previous
   expect(document.activeElement).toBe(expected)
   if (hasOpener) expect(expected.hasAttribute('data-dsh-automatic-focus')).toBe(true)
+})
+
+it('renders split independent-task and in-group actions on one row with active group hint on grouped modellaunch pages', () => {
+  vi.useFakeTimers()
+  const startFreshSession = vi.fn()
+  const shell = mountShell({
+    startFreshSession,
+    useLaunch: selector => selector({ template: 'modellaunch', groupId: 'custom:1' }),
+    useLaunchGroup: selector => selector({ id: 'custom:1', name: 'dpsk1017-tpu-测试准出@theyueli', creator: 'liyang.112' }),
+  })
+  const freshBtn = screen.getByRole('button', { name: en['session.fresh'] })
+  const inGroupBtn = screen.getByRole('button', { name: en['session.inGroup'] })
+  expect(freshBtn.parentElement).toBe(inGroupBtn.parentElement)
+  expect(document.querySelector('[data-active-group-hint]')?.textContent)
+    .toBe('Current group: dpsk1017-tpu-测试准出@theyueli')
+
+  fireEvent.pointerEnter(freshBtn)
+  act(() => { vi.advanceTimersByTime(500) })
+  expect(screen.getByRole('tooltip').textContent).toBe(en['session.fresh.tooltip'])
+  fireEvent.pointerLeave(freshBtn)
+
+  fireEvent.pointerEnter(inGroupBtn)
+  act(() => { vi.advanceTimersByTime(500) })
+  expect(screen.getByRole('tooltip').textContent)
+    .toBe('Start a session in "dpsk1017-tpu-测试准出@theyueli" (shares .tmp files and board)')
+  fireEvent.pointerLeave(inGroupBtn)
+
+  fireEvent.click(freshBtn)
+  expect(startFreshSession).toHaveBeenCalledOnce()
+  expect(shell.startSession).not.toHaveBeenCalled()
+  fireEvent.click(inGroupBtn)
+  expect(shell.startSession).toHaveBeenCalledOnce()
+  cleanup()
+
+  // Template home (no active group) shows only the single independent-task action.
+  const homeFresh = vi.fn()
+  mountShell({
+    startFreshSession: homeFresh,
+    useLaunch: selector => selector({ template: 'modellaunch', groupId: undefined }),
+    useLaunchGroup: selector => selector(null),
+  })
+  expect(screen.getByRole('button', { name: en['session.fresh'] })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: en['session.inGroup'] })).toBeNull()
+  expect(document.querySelector('[data-active-group-hint]')).toBeNull()
+  cleanup()
+
+  document.documentElement.dataset.platform = 'darwin'
+  const headerFresh = vi.fn()
+  const headerInGroup = vi.fn()
+  render(<HeaderLeadingControls
+    {...makeHeaderProps()}
+    startSession={headerInGroup}
+    startFreshSession={headerFresh}
+    useLaunch={selector => selector({ template: 'modellaunch', groupId: 'custom:1' })}
+    useLaunchGroup={selector => selector({ id: 'custom:1', name: 'dpsk1017-tpu-测试准出@theyueli' })}
+  />)
+  fireEvent.click(screen.getByRole('button', { name: en['session.fresh'] }))
+  expect(headerFresh).toHaveBeenCalledOnce()
+  fireEvent.click(screen.getByRole('button', { name: en['session.inGroup'] }))
+  expect(headerInGroup).toHaveBeenCalledOnce()
+})
+
+it('shows only the Automation tasks panel entry in modellaunch without More or unpin controls', () => {
+  const selectPanel = vi.fn()
+  const trackEntryClick = vi.fn()
+  const panels: readonly SidebarPanelMetadata[] = [
+    { id: 'plugins' as SidebarPanelMetadata['id'], order: 1, label: 'Plugins' },
+    { id: 'schedules' as SidebarPanelMetadata['id'], order: 10, label: 'Automation' },
+    { id: 'notes' as SidebarPanelMetadata['id'], order: 20, label: 'Notes' },
+  ]
+  render(
+    <SidebarRoot
+      collapsed={false} width={300} drawer={false} animating={false}
+      useSessions={neverHook} useSessionStatus={useSessionStatus} useSessionRetainInfo={neverHook}
+      useContextMenu={contextMenuHook()} {...responsiveHooks()} {...themeHooks()}
+      useResource={useResource} useWorkspaces={neverHook}
+      {...allowAllAccess}
+      startSession={() => {}} startFreshSession={() => {}} toggleSidebar={() => {}}
+      usePanelInfo={selector => selector({ activePanelId: null })}
+      selectPanel={selectPanel} usePanels={selector => selector(panels)}
+      useEntryPins={selector => selector(['schedules'])}
+      useEntryActions={selector => selector(true)}
+      useLaunch={selector => selector({ template: 'modellaunch', groupId: 'custom:1' })}
+      useLaunchGroup={selector => selector(null)}
+      setPinned={() => {}} trackEntryClick={trackEntryClick}
+      useShortcuts={selector => selector([])}
+      t={makeTranslate(en, commonEn)}
+      renderSlot={() => null}
+      renderFactorySlot={() => <span aria-hidden="true">I</span>}
+    />,
+  )
+  const nav = screen.getByRole('navigation', { name: en['panels.label'] })
+  expect(within(nav).getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual(['Automation'])
+  fireEvent.click(within(nav).getByRole('button', { name: 'Automation' }))
+  expect(selectPanel).toHaveBeenCalledExactlyOnceWith('schedules')
+  expect(trackEntryClick).toHaveBeenCalledExactlyOnceWith({ menu_name: 'cron', position: 'sidebar' })
+  cleanup()
+
+  // Without the Automation entry registered, modellaunch renders no panel nav.
+  mountShell({
+    panels: [{ id: 'plugins' as SidebarPanelMetadata['id'], order: 1, label: 'Plugins' }],
+    useLaunch: selector => selector({ template: 'modellaunch', groupId: undefined }),
+  })
+  expect(screen.queryByRole('navigation', { name: en['panels.label'] })).toBeNull()
 })

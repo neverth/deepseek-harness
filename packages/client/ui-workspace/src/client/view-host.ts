@@ -1,35 +1,145 @@
 /**
- * 侧边栏视图定时快照备份：浏览器仍以本地 localStorage 为事实源，每 5 分钟通过
- * 个人外挂插件路由 `/api/personal/view-snapshot` 推送到 Host 侧持久化备份（脱离 workspace-controller）。
+ * Host mirrors of the sidebar view store. The browser keeps working from its
+ * own localStorage copy — that copy stays the source of truth for what the
+ * user sees — and the Host keeps the newest view snapshots so a lost browser
+ * copy stays recoverable. The Host also stores the current hand-made group
+ * document, because tools read that mapping to learn which sessions share a
+ * group.
+ * @module
  */
+
+import type {
+  AgentGroupView, IWorkspaces, WorkspaceViewDocument,
+} from '@deepseek-ai/dsh-api-workspace-controller/client'
+import { SessionId } from '@deepseek-ai/dsh-session/types'
+import { NO_WORKSPACE_LAUNCH, type WorkspaceLaunch } from './launch.ts'
 import type { WorkspaceViewInstance } from './stores.ts'
 
+/** How often one browser pushes its current view document to the Host. */
 const SNAPSHOT_INTERVAL_MS = 5 * 60_000
-const VIEW_SNAPSHOT_ENDPOINT = '/api/personal/view-snapshot'
+
+/** How long a group edit waits before one push, coalescing a drag's repeated updates. */
+const GROUPS_DEBOUNCE_MS = 1_000
 
 /**
- * 启动定时推送器，插件卸载时返回 disposer 清理定时器。
- * @param view - 浏览器侧边栏视图 store 实例。
+ * Read the hand-made groups of one view store as the Host document.
+ * @param view - the browser's single view-store instance.
+ * @returns groups in display order with their members.
  */
-export function mirrorViewSnapshots(view: WorkspaceViewInstance): () => void {
-  const timer = setInterval(() => {
-    void saveSnapshot(view)
-  }, SNAPSHOT_INTERVAL_MS)
-  return () => { clearInterval(timer) }
+export function agentGroupDocument(view: WorkspaceViewInstance): AgentGroupView[] {
+  const state = view.getSnapshot()
+  return state.customGroups.map(group => ({
+    id: group.id,
+    name: group.name,
+    sessionIds: (state.customMembers[group.id] ?? []).map(sessionId => SessionId(sessionId)),
+    ...(group.creator === undefined || group.creator === '' ? {} : { creator: group.creator }),
+  }))
 }
 
-async function saveSnapshot(view: WorkspaceViewInstance): Promise<void> {
-  try {
-    const response = await fetch(VIEW_SNAPSHOT_ENDPOINT, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ document: view.getSnapshot() }),
+/**
+ * Push this browser's view document and hand-made groups to the Host.
+ * @param workspaces - Client Workspace service carrying the snapshot Remote methods.
+ * @param view - the browser's single view-store instance.
+ * @param launch - page URL options. Every launch refreshes the display names of
+ * already-local groups from the Host; group links also adopt missing Host groups
+ * and merge the named group's members, while template pages merge every group's
+ * members, including Sessions started through the task-launch endpoint.
+ * @returns the disposer stopping the timer and subscription; it must run on plugin teardown.
+ */
+export function mirrorViewSnapshots(
+  workspaces: IWorkspaces,
+  view: WorkspaceViewInstance,
+  launch: WorkspaceLaunch = NO_WORKSPACE_LAUNCH,
+): () => void {
+  let pushedGroups: string | undefined
+  let groupTimer: ReturnType<typeof setTimeout> | undefined
+  let pending: Promise<void> = Promise.resolve()
+
+  const groupDocument = (): AgentGroupView[] => agentGroupDocument(view)
+
+  const pushGroups = (): void => {
+    const groups = groupDocument()
+    const encoded = JSON.stringify(groups)
+    if (encoded === pushedGroups) return
+    pending = pending.then(async () => {
+      try {
+        await workspaces.saveGroups(groups)
+        pushedGroups = encoded
+      } catch (error) {
+        // The Host copy enables model-facing group reads, not rendering: a
+        // refused push leaves the browser's own grouping untouched, and the
+        // next edit or interval tick tries again.
+        console.error('[ui-workspace] saving the Host group document failed:', error)
+      }
     })
-    if (!response.ok) {
-      console.error('[ui-workspace] saving the Host view snapshot failed:', response.status)
+  }
+
+  // Group edits arrive in bursts (a drag reorders members several times), so
+  // one push follows the quiet period instead of each intermediate document.
+  const scheduleGroups = (): void => {
+    if (JSON.stringify(groupDocument()) === pushedGroups) return
+    clearTimeout(groupTimer)
+    groupTimer = setTimeout(pushGroups, GROUPS_DEBOUNCE_MS)
+  }
+
+  // The Host already holding a document means another browser (or an earlier
+  // session of this one) is the current owner. A newly opened tab, a second
+  // machine, or a stale copy must not replace it on open, or a rename made in
+  // one browser would flip back whenever another one loads. Only a later real
+  // edit in this browser writes the document; a Host without groups still
+  // seeds from this browser's local copy.
+  // The call sits inside an async function so a missing or throwing Remote
+  // method rejects this task instead of escaping `apply` synchronously and
+  // taking the whole sidebar plugin down with it.
+  const seedGroups = async (): Promise<void> => {
+    const hostGroups = await workspaces.listGroups()
+    if (hostGroups.length > 0) {
+      const template = launch.template === 'modellaunch'
+      view.actions.adoptHostGroups(hostGroups, { addMissing: template || launch.groupId !== undefined })
+      for (const group of hostGroups) {
+        if (!template && group.id !== launch.groupId) continue
+        for (const sessionId of group.sessionIds) view.actions.moveCustomMember(sessionId, group.id)
+      }
+      // Record the local copy as already pushed so unrelated view changes do
+      // not schedule a replacement of the Host's document.
+      pushedGroups = JSON.stringify(groupDocument())
+      return
     }
+    pushGroups()
+  }
+  void seedGroups().catch((error: unknown) => {
+    // Without the Host's current document, an opening push could erase it;
+    // keep the local copy and let the next real edit replace the document.
+    console.error('[ui-workspace] reading the Host group document failed:', error)
+    pushedGroups = JSON.stringify(groupDocument())
+  })
+  const unsubscribe = view.subscribe(scheduleGroups)
+  // Group documents are pushed on edits only. A periodic re-push from every
+  // open tab would let a stale copy overwrite a rename made in another one.
+  const timer = setInterval(() => {
+    void saveSnapshot(workspaces, view)
+  }, SNAPSHOT_INTERVAL_MS)
+  return () => {
+    clearInterval(timer)
+    clearTimeout(groupTimer)
+    unsubscribe()
+  }
+}
+
+/**
+ * Push one snapshot of the current store state.
+ * @param workspaces - Client Workspace service carrying the snapshot Remote method.
+ * @param view - the browser's single view-store instance.
+ * @returns resolution once the Host answered, successfully or not.
+ */
+async function saveSnapshot(workspaces: IWorkspaces, view: WorkspaceViewInstance): Promise<void> {
+  const document: WorkspaceViewDocument = view.getSnapshot()
+  try {
+    await workspaces.saveViewSnapshot(document)
   } catch (error) {
-    // 备份失败不影响前端正常渲染，下次定时再试
+    // The mirror is a backup, not part of the rendering path: a Host that
+    // cannot take this snapshot leaves the user's own copy untouched, and the
+    // next tick tries again.
     console.error('[ui-workspace] saving the Host view snapshot failed:', error)
   }
 }

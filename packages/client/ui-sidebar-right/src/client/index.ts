@@ -1,4 +1,4 @@
-import { IconCloseOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { IconCloseOutlineRegular, readWorkspaceLaunch, syncLaunchUrl } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ShortcutCommandId } from '@deepseek-ai/dsh-client-shortcuts/client'
 import { TabMenuContent } from './shell/TabMenuContent.tsx'
 import type {} from '@deepseek-ai/dsh-client-ui-context-menu/client'
@@ -45,6 +45,7 @@ import { closeWithPaneFocus, openWithPaneFocus } from './shell/close-focus.ts'
 import { RightbarRoot, type RightbarRootInjected } from './shell/RightbarRoot.tsx'
 import { SidebarSessionViews } from './session-views.ts'
 import { createSidebarRightController, type SidebarRightController } from './service.ts'
+import { fileParamFromResourceAddress, resourceAddressFromFileParam } from './file-url-sync.ts'
 import { SidebarRightTabRegistry } from './tab-registry.ts'
 import { createSidebarRightStore } from './stores.ts'
 import { en, ja, es, fr, de, ru, pt, zh } from './locales.ts'
@@ -131,6 +132,13 @@ export function apply(ctx: ClientContext): void {
   // frame hands the column its width as an owner prop at every width, with or
   // without a Session. It reads false until the column's first render.
   let autoFullscreen = false
+  let onScreenSession: SessionId | undefined
+  let pendingDeepLinkFile: { readonly sessionId: string | undefined; readonly file: string } | null = (() => {
+    if (typeof window === 'undefined') return null
+    const launch = readWorkspaceLaunch(window.location.search)
+    return launch.file === undefined ? null : { sessionId: launch.sessionId, file: launch.file }
+  })()
+  let reconcileFileUrl = (): void => {}
   const { controller, adopt, forget, show, measure, recorded } = createSidebarRightController(
     tabs,
     (address, signal) => { ctx.resources.pin(address, signal) },
@@ -138,6 +146,9 @@ export function apply(ctx: ClientContext): void {
       autoFullscreen: () => autoFullscreen,
       openWithFocus: (sessionId, open) => { openWithPaneFocus(document, sessionId, open) },
       closeWithFocus: (sessionId, paneId, close) => { closeWithPaneFocus(document, sessionId, paneId, close) },
+      onSurfaceChange: (sessionId) => {
+        if (sessionId === onScreenSession) reconcileFileUrl()
+      },
     },
   )
   ctx.effect(() => ctx.slots.inject('contextMenu.icon', () => ctx.slots.register({
@@ -187,14 +198,41 @@ export function apply(ctx: ClientContext): void {
     }
     const sync = (): void => {
       const selected = views.source.getSnapshot().find(view => view.selected)
-      present(layout.panelInfo.getSnapshot().activePanelId === null ? selected?.sessionId : undefined)
+      const active = layout.panelInfo.getSnapshot().activePanelId === null ? selected?.sessionId : undefined
+      onScreenSession = active
+      present(active)
+      reconcileFileUrl()
     }
     const unsubscribeViews = views.source.subscribe(sync)
     const unsubscribePanel = layout.panelInfo.subscribe(sync)
+    const unsubscribeTabs = tabs.subscribe(() => { reconcileFileUrl() })
+    const unsubscribeSessions = ctx.sessions.list.subscribe(() => { reconcileFileUrl() })
+    reconcileFileUrl = () => {
+      if (typeof window === 'undefined') return
+      const active = onScreenSession
+      if (active === undefined || !controller.hasAdopted(active)) return
+      const cwd = ctx.sessions.list.getSnapshot().byId[active]?.cwd
+      if (pendingDeepLinkFile !== null) {
+        if (pendingDeepLinkFile.sessionId !== undefined && pendingDeepLinkFile.sessionId !== active) return
+        const address = resourceAddressFromFileParam(active, cwd, pendingDeepLinkFile.file)
+        if (tabs.claim(address) === undefined) return
+        pendingDeepLinkFile = null
+        controller.openResource(address)
+        return
+      }
+      const currentUrl = readWorkspaceLaunch(window.location.search)
+      if (currentUrl.sessionId !== active) return
+      const content = controller.activeVisibleContent(active)
+      syncLaunchUrl({ file: fileParamFromResourceAddress(content, cwd) })
+    }
     sync()
     return () => {
+      reconcileFileUrl = () => {}
+      unsubscribeSessions()
+      unsubscribeTabs()
       unsubscribeViews()
       unsubscribePanel()
+      onScreenSession = undefined
       present(undefined)
     }
   }, 'ui-sidebar-right: on-screen Session')

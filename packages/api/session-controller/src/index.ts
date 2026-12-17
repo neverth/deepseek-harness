@@ -25,6 +25,7 @@ import { ApiSessionList } from './list.ts'
 import { SessionSkillCatalog } from './skill-catalog.ts'
 import { SessionMediaReferences } from './media-references.ts'
 import { ArchivedSessionGate } from './archived-session-gate.ts'
+import { ForkActorsStore } from './fork-actors.ts'
 import type {
   SessionAttachmentRequest,
   SessionAttachmentValue,
@@ -68,6 +69,33 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
+const SENDER_MAX_CHARS = 64
+const INVALID_SENDER_CHAR = /[\u0000-\u0008\u000e-\u001f\u007f\s]/u
+
+/**
+ * Normalize and validate an optional prompt sender label. Blank strings omit
+ * the label; an `@domain` email suffix is stripped so only the prefix is kept.
+ * @param raw - wire sender value, or undefined.
+ * @returns normalized non-empty sender prefix, or undefined when blank.
+ * @throws RemoteError when the normalized label exceeds bounds or carries whitespace/control chars.
+ */
+function normalizePromptSender(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined
+  const trimmed = raw.trim()
+  if (trimmed === '') return undefined
+  const at = trimmed.indexOf('@')
+  const prefix = (at === -1 ? trimmed : trimmed.slice(0, at)).trim()
+  if (prefix === '') return undefined
+  if (prefix.length > SENDER_MAX_CHARS || INVALID_SENDER_CHAR.test(prefix)) {
+    throw new RemoteError(
+      'gateway/bad-request',
+      'sender must be at most 64 non-whitespace characters without control characters',
+      {},
+    )
+  }
+  return prefix
+}
+
 /** Session Controller deployment policy. */
 export interface Config {
   /** Moved to the `workspace-files` plugin; a value here fails configuration loading. */
@@ -109,6 +137,7 @@ export class SessionController extends TypertRemoteService {
   private commands!: SessionCommandController
   private controlState!: SessionControlController
   private listState!: ApiSessionList
+  private forkActors!: ForkActorsStore
   private readonly listWorkSliceMs: number
   private readonly promotions = new Set<Promise<void>>()
 
@@ -126,7 +155,10 @@ export class SessionController extends TypertRemoteService {
     ctx.typert.resources.register('session', { resolve: resolveSessionResource })
     this.agents = new ApiSessionAgentController(ctx)
     this.agents.initialize()
-    this.commands = new SessionCommandController(ctx, this.agents, process.cwd())
+    this.forkActors = new ForkActorsStore(ctx)
+    await this.forkActors.initialize()
+    ctx.fiber.assertActive()
+    this.commands = new SessionCommandController(ctx, this.agents, process.cwd(), this.forkActors)
     ctx.effect(() => ctx.fileUploads.registerAgentResolver(async (sessionId) => {
       const result = await this.agents.resolveAgent(sessionId)
       if ('error' in result) throw result.error
@@ -143,7 +175,7 @@ export class SessionController extends TypertRemoteService {
     this.historyController = new HistoryController(ctx)
     this.stateController = new StateController(ctx, this.historyController)
     this.webController = new WebController(ctx, this.historyController, (observation) => { this.promote(observation) })
-    this.listState = new ApiSessionList(ctx, this.listWorkSliceMs)
+    this.listState = new ApiSessionList(ctx, this.listWorkSliceMs, this.forkActors)
     await this.commands.initialize()
     ctx.fiber.assertActive()
     await this.listState.initialize()
@@ -271,7 +303,8 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote('fork')
   fork(request: SessionForkRequest): Promise<SessionForkValue> {
-    return this.commands.fork(request)
+    const sender = normalizePromptSender(request.sender)
+    return this.commands.fork(request, sender)
   }
 
   /**
@@ -312,6 +345,7 @@ export class SessionController extends TypertRemoteService {
         { value: request.clientTimeZone },
       )
     }
+    const sender = normalizePromptSender(request.sender)
     // The caller is recorded only when it is not the owner, so owner messages keep their exact source.
     const principal = principalOf(this.ctx.invocation)
     const source: MessageSource = {
@@ -319,6 +353,7 @@ export class SessionController extends TypertRemoteService {
       rpcId: request.requestId,
       ...(clientTimeZone === undefined ? {} : { clientTimeZone }),
       ...(principal === undefined ? {} : { principal }),
+      ...(sender === undefined ? {} : { sender }),
     }
     return this.commands.prompt(request, source)
   }

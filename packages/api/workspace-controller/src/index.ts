@@ -4,12 +4,18 @@ import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-api-remote-access'
+// Type-only: resolves the required ctx.agentGroups service declaration.
+import type {} from '@deepseek-ai/dsh-agent-groups'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { WorkspaceCommands } from './commands.ts'
 import { DirectoryPickerController } from './directory-picker.ts'
 import { WorkspaceFeed, workspaceView } from './feed.ts'
+import { WorkspaceViewStore } from './view.ts'
+import { ActorPreferencesStore } from './actor-preferences.ts'
 import { defaultWorkspaceDirectory, validateDocumentsDirectory } from './default-directory.ts'
 import type {
+  ActorPreference,
+  AgentGroupsValue,
   WorkspaceArchiveSessionRequest,
   WorkspaceArchiveValue,
   WorkspaceArchiveAllSessionsRequest,
@@ -20,6 +26,7 @@ import type {
   WorkspaceDeleteRequest,
   WorkspaceDeleteValue,
   WorkspaceFollowFrame,
+  WorkspaceGetActorPreferenceRequest,
   WorkspaceId,
   WorkspaceInsertBeforeRequest,
   WorkspaceInsertSessionBeforeRequest,
@@ -27,13 +34,19 @@ import type {
   WorkspacePinSessionRequest,
   WorkspacePinValue,
   WorkspaceRenameRequest,
+  WorkspaceSaveGroupsRequest,
+  WorkspaceSetActorPreferenceRequest,
   WorkspaceUnarchiveSessionRequest,
   WorkspaceUnpinSessionRequest,
   WorkspaceValue,
+  WorkspaceViewSnapshot,
+  WorkspaceViewSnapshotRequest,
 } from './types.ts'
 
 export type * from './types.ts'
 export { DirectoryPickerController } from './directory-picker.ts'
+export { WorkspaceViewStore, workspaceViewDomain } from './view.ts'
+export { ActorPreferencesStore, actorPreferencesDomain, DEFAULT_ACTOR_PREFERENCE } from './actor-preferences.ts'
 
 /** First-use directory policy for the Host account. */
 export interface Config {
@@ -55,7 +68,7 @@ declare module '@deepseek-ai/cordis' {
 
 /** Host service backing the generated `ctx.remote.workspace` namespace. */
 export class WorkspaceController extends TypertRemoteService {
-  static inject = ['remoteAccess', 'typert', 'workspaceRegistry']
+  static inject = ['remoteAccess', 'typert', 'workspaceRegistry', 'storageDomain', 'agentGroups']
 
   static Config: z<Config, ResolvedConfig> = z.object({
     documentsDirectory: z.string(),
@@ -65,6 +78,8 @@ export class WorkspaceController extends TypertRemoteService {
   private readonly config: ResolvedConfig
   private readonly commands: WorkspaceCommands
   private readonly feed: WorkspaceFeed
+  private readonly view: WorkspaceViewStore
+  private readonly actorPreferences: ActorPreferencesStore
 
   /**
    * @param ctx - Host context containing the Workspace registry.
@@ -77,6 +92,8 @@ export class WorkspaceController extends TypertRemoteService {
     if (this.config.documentsDirectory !== undefined) validateDocumentsDirectory(this.config.documentsDirectory)
     this.commands = new WorkspaceCommands(ctx)
     this.feed = new WorkspaceFeed(ctx)
+    this.view = new WorkspaceViewStore(ctx)
+    this.actorPreferences = new ActorPreferencesStore(ctx)
     // This package is the Loader entry for both Remote owners it hosts: the
     // directory-picking seam is abstract and never an entry itself. The child
     // stays pending until a picking backend is composed, so a host without one
@@ -205,6 +222,57 @@ export class WorkspaceController extends TypertRemoteService {
   @Remote('unpinSession')
   unpinSession(request: WorkspaceUnpinSessionRequest): Promise<WorkspacePinValue> {
     return this.commands.unpinSession(request)
+  }
+
+  /**
+   * Store one snapshot of a client's sidebar view document when it changed,
+   * keeping only the newest changed states.
+   * @param request - the pushing client's complete document.
+   * @returns the stored snapshot, or undefined when it repeats the newest one.
+   */
+  @Remote('saveViewSnapshot')
+  saveViewSnapshot(request: WorkspaceViewSnapshotRequest): Promise<WorkspaceViewSnapshot | undefined> {
+    return this.view.record(request.document)
+  }
+
+  /**
+   * Read the Host's current hand-made group document.
+   * @returns the stored document.
+   */
+  @Remote('listGroups')
+  listGroups(): AgentGroupsValue {
+    return { groups: this.ctx.agentGroups.list() }
+  }
+
+  /**
+   * Replace the Host's hand-made group document with one browser's current
+   * grouping, so tools can read which Sessions share a group.
+   * @param request - the pushing browser's complete group document.
+   * @returns the stored document.
+   */
+  @Remote('saveGroups')
+  async saveGroups(request: WorkspaceSaveGroupsRequest): Promise<AgentGroupsValue> {
+    return { groups: await this.ctx.agentGroups.replace(request.groups) }
+  }
+
+  /**
+   * Read one actor's Host-persisted sidebar filter preference.
+   * @param request - actor identifier (email prefix).
+   * @returns saved preference, defaulting to `{ onlyMine: false }`.
+   */
+  @Remote('getActorPreference')
+  getActorPreference(request: WorkspaceGetActorPreferenceRequest): Promise<ActorPreference> {
+    return this.actorPreferences.get(request.actor)
+  }
+
+  /**
+   * Persist one actor's sidebar filter preference on the Host.
+   * @param request - actor identifier and desired `onlyMine` state.
+   * @returns stored preference.
+   */
+  @Remote('setActorPreference')
+  setActorPreference(request: WorkspaceSetActorPreferenceRequest): Promise<ActorPreference> {
+    return this.actorPreferences.set(request.actor, { onlyMine: request.onlyMine })
   }
 
   /**

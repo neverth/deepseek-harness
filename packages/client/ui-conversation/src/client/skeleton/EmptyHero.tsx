@@ -85,6 +85,8 @@ export interface HeroShellProps {
    * the preview badge stays outside it; omitted, the text renders directly.
    */
   standalone?: boolean
+  /** Render the brand mark; a templated launch shows the headline alone. */
+  brand?: boolean
   /** Overlay content after the stack (modals). */
   children?: ReactNode
 }
@@ -147,7 +149,7 @@ function HeroFish({ hovering }: { hovering: boolean }) {
  * @param props - see {@link HeroShellProps}.
  * @returns the centered hero element tree.
  */
-export function HeroShell({ t, renderSlot, headline, standalone = false, children }: HeroShellProps) {
+export function HeroShell({ t, renderSlot, headline, standalone = false, brand = true, children }: HeroShellProps) {
   const [hovering, setHovering] = useState(false)
   let title: ReactNode
   if (headline !== undefined) {
@@ -162,20 +164,22 @@ export function HeroShell({ t, renderSlot, headline, standalone = false, childre
       <div className={css.stack}>
         <div className={css.headline}>
           {/* figma 34:10412: fish 34×25 leading the headline, gap 10. */}
-          <span
-            className={css.fishHitbox}
-            onPointerEnter={(event) => {
-              if (event.pointerType !== 'touch'
-                && window.matchMedia('(hover: hover) and (prefers-reduced-motion: no-preference)').matches) {
-                setHovering(true)
-              }
-            }}
-            onPointerLeave={() => { setHovering(false) }}
-          >
-            {renderSlot('conversation.hero.brand.mark', { size: 34 }, {
-              fallback: <HeroFish hovering={hovering} />,
-            })}
-          </span>
+          {brand && (
+            <span
+              className={css.fishHitbox}
+              onPointerEnter={(event) => {
+                if (event.pointerType !== 'touch'
+                  && window.matchMedia('(hover: hover) and (prefers-reduced-motion: no-preference)').matches) {
+                  setHovering(true)
+                }
+              }}
+              onPointerLeave={() => { setHovering(false) }}
+            >
+              {renderSlot('conversation.hero.brand.mark', { size: 34 }, {
+                fallback: <HeroFish hovering={hovering} />,
+              })}
+            </span>
+          )}
           <span className={css.titleGroup}>
             {title}
             {headline === undefined && <span className={css.previewBadge}>{t('hero.preview')}</span>}

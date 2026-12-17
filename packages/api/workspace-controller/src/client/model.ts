@@ -5,6 +5,9 @@ import type {} from '@deepseek-ai/dsh-api-workspace-controller/remote'
 import { isRemoteFailure } from '@deepseek-ai/dsh-api-gateway/client'
 import type { RemoteFailure, RemoteResult, TypertClientRemote } from '@deepseek-ai/dsh-typert-protocol'
 import type {
+  ActorPreference,
+  AgentGroupView,
+  AgentGroupsValue,
   WorkspaceArchiveSessionRequest,
   WorkspaceArchiveValue,
   WorkspaceArchiveAllSessionsRequest,
@@ -22,6 +25,8 @@ import type {
   WorkspaceValue,
   WorkspaceId,
   WorkspaceView,
+  WorkspaceViewDocument,
+  WorkspaceViewSnapshot,
 } from '../types.ts'
 
 /** Complete generated `ctx.remote.workspace` namespace. */
@@ -278,6 +283,51 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
       this.installPinned(result.value.pinnedSessionIds)
     }
     return result
+  }
+
+  /**
+   * Push one snapshot of the browser's sidebar view document.
+   * @param document - the complete current document.
+   * @returns generated Remote result carrying the stored snapshot, absent when it repeated.
+   */
+  saveViewSnapshot(document: WorkspaceViewDocument): Promise<RemoteResult<WorkspaceViewSnapshot | undefined>> {
+    return this.remote.saveViewSnapshot({ document })
+  }
+
+  /**
+   * Read the Host's current hand-made group document.
+   * @returns generated Remote result carrying the stored document.
+   */
+  listGroups(): Promise<RemoteResult<AgentGroupsValue>> {
+    return this.remote.listGroups()
+  }
+
+  /**
+   * Push this browser's complete hand-made group document.
+   * @param groups - the complete current group document.
+   * @returns generated Remote result carrying the stored document.
+   */
+  saveGroups(groups: readonly AgentGroupView[]): Promise<RemoteResult<AgentGroupsValue>> {
+    return this.remote.saveGroups({ groups })
+  }
+
+  /**
+   * Read one actor's Host-persisted sidebar filter preference.
+   * @param actor - actor email prefix.
+   * @returns generated Remote result carrying the saved or default preference.
+   */
+  getActorPreference(actor: string): Promise<RemoteResult<ActorPreference>> {
+    return this.remote.getActorPreference({ actor })
+  }
+
+  /**
+   * Persist one actor's sidebar filter preference on the Host.
+   * @param actor - actor email prefix.
+   * @param onlyMine - whether to show only Sessions/groups related to this actor.
+   * @returns generated Remote result carrying the stored preference.
+   */
+  setActorPreference(actor: string, onlyMine: boolean): Promise<RemoteResult<ActorPreference>> {
+    return this.remote.setActorPreference({ actor, onlyMine })
   }
 
   /**

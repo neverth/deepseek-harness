@@ -23,6 +23,8 @@ export interface CustomGroup {
   /** Browser-local identity, also the expansion key; prefixed so it never collides with a Workspace id. */
   id: string
   name: string
+  /** Optional creator label recorded when the group is created on a modellaunch page. */
+  creator?: string
 }
 
 /** Workspace browser viewing state persisted across surface remounts and reloads. */
@@ -49,6 +51,24 @@ type WorkspaceViewState = {
 
 /** Prefix that keeps a hand-made group id out of the Workspace id namespace. */
 const CUSTOM_GROUP_PREFIX = 'custom:'
+
+/**
+ * The id the next hand-made group takes, so a caller can address the group it
+ * is about to create without waiting for the store write.
+ * @param seq - current `customGroupSeq` of the view state.
+ * @returns the id `createCustomGroup` assigns next.
+ */
+export function nextCustomGroupId(seq: number): string {
+  return `${CUSTOM_GROUP_PREFIX}${seq + 1}`
+}
+
+/** One Host-stored group a fresh browser adopts into its local view. */
+export interface AdoptedGroup {
+  readonly id: string
+  readonly name: string
+  readonly sessionIds: readonly string[]
+  readonly creator?: string | undefined
+}
 
 type SessionOrderSource = {
   members: Readonly<Record<string, readonly SessionId[]>>
@@ -101,7 +121,18 @@ type WorkspaceViewActions = {
     source: SessionOrderSource,
   ) => void
   setArchivedFilter: (draft: WorkspaceViewState, filter: ArchivedFilter) => void
-  createCustomGroup: (draft: WorkspaceViewState, name: string) => void
+  createCustomGroup: (draft: WorkspaceViewState, name: string, creator?: string) => void
+  /**
+   * Reconcile Host-stored hand-made groups into this browser's local view:
+   * existing local groups adopt the Host's latest display name and fill a
+   * missing creator while keeping their member order; missing Host groups are
+   * appended unless `addMissing` is `false`.
+   */
+  adoptHostGroups: (
+    draft: WorkspaceViewState,
+    groups: readonly AdoptedGroup[],
+    options?: { readonly addMissing?: boolean },
+  ) => void
   renameCustomGroup: (draft: WorkspaceViewState, groupId: string, name: string) => void
   /** Drop one group and return its members to the custom mode's ungrouped bucket. */
   deleteCustomGroup: (draft: WorkspaceViewState, groupId: string) => void
@@ -209,14 +240,45 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
         }
       },
       setArchivedFilter: (d, filter: ArchivedFilter) => { d.archivedFilter = filter },
-      createCustomGroup: (d, name) => {
-        const id = `${CUSTOM_GROUP_PREFIX}${d.customGroupSeq + 1}`
+      createCustomGroup: (d, name, creator) => {
+        const id = nextCustomGroupId(d.customGroupSeq)
         d.customGroupSeq += 1
-        d.customGroups.push({ id, name })
+        d.customGroups.push({
+          id,
+          name,
+          ...(creator === undefined || creator === '' ? {} : { creator }),
+        })
         d.customMembers[id] = []
         // A fresh group opens: landing on a folded empty header would read as
         // a creation that did nothing.
         d.groupExpansion[id] = true
+      },
+      adoptHostGroups: (d, groups, options) => {
+        const addMissing = options?.addMissing ?? true
+        let seq = d.customGroupSeq
+        for (const group of groups) {
+          if (addMissing) {
+            const match = /^custom:(\d+)$/u.exec(group.id)
+            if (match !== null) seq = Math.max(seq, Number(match[1]))
+          }
+          const existing = d.customGroups.find(candidate => candidate.id === group.id)
+          if (existing !== undefined) {
+            if (existing.name !== group.name) existing.name = group.name
+            if (existing.creator === undefined && group.creator !== undefined && group.creator !== '') {
+              existing.creator = group.creator
+            }
+            continue
+          }
+          if (!addMissing) continue
+          d.customGroups.push({
+            id: group.id,
+            name: group.name,
+            ...(group.creator === undefined || group.creator === '' ? {} : { creator: group.creator }),
+          })
+          d.customMembers[group.id] = [...group.sessionIds]
+          d.groupExpansion[group.id] = true
+        }
+        d.customGroupSeq = seq
       },
       renameCustomGroup: (d, groupId, name) => {
         const group = d.customGroups.find(candidate => candidate.id === groupId)

@@ -2,12 +2,14 @@
 
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { continuationProjectionDefinition, type ContinuationState } from './continuation.ts'
+import type { ForkActorsStore } from './fork-actors.ts'
 
 import { modelAvailable } from './catalog.ts'
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { Agent, ModelSelection as AgentModelSelection } from '@deepseek-ai/dsh-agent'
+import type {} from '@deepseek-ai/dsh-agent-groups'
 import { AttachmentError } from '@deepseek-ai/dsh-attachment'
 import type {
   AttachmentAdmissionPart,
@@ -115,6 +117,7 @@ export class SessionCommandController {
     private readonly ctx: Context,
     private readonly agents: ApiSessionAgentController,
     private readonly defaultCwd: string,
+    private readonly forkActors?: ForkActorsStore,
   ) {}
 
   /**
@@ -235,7 +238,7 @@ export class SessionCommandController {
    * @param request - source Session and optional exact event boundary.
    * @returns the new Session identity.
    */
-  async fork(request: SessionForkRequest): Promise<SessionForkValue> {
+  async fork(request: SessionForkRequest, sender?: string): Promise<SessionForkValue> {
     let cut: ForkCut
     try {
       cut = request.atSeq === undefined ? { kind: 'latest-completed-turn' } : { kind: 'exact', seq: SessionSeq(request.atSeq) }
@@ -250,7 +253,7 @@ export class SessionCommandController {
         })
       }
     }
-    return this.forkSession(request.sessionId, () => ({ cut }))
+    return this.forkSession(request.sessionId, () => ({ cut }), sender)
   }
 
   /**
@@ -268,7 +271,7 @@ export class SessionCommandController {
    *   cannot be stored or published, in which case a stored child stays a complete stored Session; or
    *   `session/workspace-attach-failed`, carrying the child id, once the child is published.
    */
-  async forkSession(sessionId: SessionId, plan: ForkPlanner): Promise<SessionForkValue> {
+  async forkSession(sessionId: SessionId, plan: ForkPlanner, sender?: string): Promise<SessionForkValue> {
     let observed: SessionObservation
     try {
       observed = await this.ctx.sessionQuery.observeSession(sessionId)
@@ -300,6 +303,7 @@ export class SessionCommandController {
     }
     const childId = brandString<SessionId>(`session-${randomUUID()}`)
     const composition = await this.agents.composeAgent(this.agents.presetForObservation(source))
+    if (sender !== undefined) this.forkActors?.remember(childId, sender)
     try {
       const child = await source.data.fork(childId, {
         at: boundary,
@@ -318,8 +322,17 @@ export class SessionCommandController {
         },
       })
     } catch (error) {
-      // TODO: once Sessions can be deleted, delete `childId` here when `createFromData` failed after `data.fork` stored it.
+      if (sender !== undefined) this.forkActors?.forget(childId)
       throw new RemoteError('gateway/internal', `failed to fork session "${sessionId}": ${String(error)}`, {})
+    }
+    if (sender !== undefined && this.forkActors !== undefined) {
+      try {
+        await this.forkActors.persist(childId, sender)
+      } catch (error) {
+        this.ctx.logger.warn(
+          `session-controller: failed to persist fork actor "${sender}" for session "${childId}": ${String(error)}`,
+        )
+      }
     }
     if (workspace !== undefined) {
       try {
@@ -330,6 +343,19 @@ export class SessionCommandController {
           `session "${childId}" was forked but could not attach to workspace "${workspace.id}": ${String(error)}`,
           { sessionId: childId, workspaceId: workspace.id },
         )
+      }
+    }
+    if (chosen.meta?.origin !== 'side') {
+      const agentGroups = this.ctx.get('agentGroups')
+      const sourceGroup = agentGroups?.groupOf(sessionId)
+      if (agentGroups !== undefined && sourceGroup !== undefined) {
+        try {
+          await agentGroups.addSession(sourceGroup.id, childId)
+        } catch (error) {
+          this.ctx.logger.warn(
+            `session-controller: failed to inherit custom group "${sourceGroup.id}" for forked session "${childId}": ${String(error)}`,
+          )
+        }
       }
     }
     return { sessionId: childId }

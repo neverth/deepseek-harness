@@ -549,8 +549,10 @@ describe('session.list projections column', () => {
     const row = response.value.items.find(item => item.sessionId === session.id)
     expect(row?.projections?.kind).toBe('sequenced')
     expect(Object.keys(row?.projections?.values ?? {})).toEqual([...ctx.sessionProjections.summaryKeys()])
-    expect(Object.keys(row?.projections?.values ?? {})).toEqual(['sessionListMetadata', 'conversationContinuation'])
+    expect(Object.keys(row?.projections?.values ?? {})).toEqual(['sessionListMetadata', 'conversationContinuation', 'sessionInitiator', 'sessionParticipants'])
     expect(row?.projections?.values.conversationContinuation).toBeNull()
+    expect(row?.projections?.values.sessionInitiator).toBeNull()
+    expect(row?.projections?.values.sessionParticipants).toEqual([])
   })
 
   it('serves the summary projection hints from the cache with zero log loads', async () => {

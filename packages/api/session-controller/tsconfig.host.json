@@ -27,7 +27,8 @@
     "src/media-references.ts",
     "src/archived-session-gate.ts",
     "src/skill-catalog.ts",
-    "src/continuation.ts"
+    "src/continuation.ts",
+    "src/fork-actors.ts"
   ],
   "references": [
     {
@@ -103,6 +104,9 @@
       "path": "../../skill/skill"
     },
     {
+      "path": "../../storage/storage-domain"
+    },
+    {
       "path": "../../subagent/subagent"
     },
     {
@@ -119,6 +123,9 @@
     },
     {
       "path": "../../typert/registry"
+    },
+    {
+      "path": "../../workspace/agent-groups"
     },
     {
       "path": "../../workspace/workspace"

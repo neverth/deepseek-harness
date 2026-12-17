@@ -457,6 +457,23 @@ describe('deriveGroups', () => {
       .map(node => [node.id, node.runningSubagentCount])).toEqual([
       [parent.id, 1], [fork.id, 1],
     ])
+    const customDefault = deriveCustomGroups(
+      sessions,
+      [{ id: 'custom:1', name: 'QA', sessionIds: [parent.id, fork.id] }],
+      noRows,
+      noAttention,
+      view(['custom:1']),
+    )
+    expect(customDefault[0]!.sessions.map(node => node.id)).toEqual([parent.id, fork.id])
+    const customWithSubagents = deriveCustomGroups(
+      sessions,
+      [{ id: 'custom:1', name: 'QA', sessionIds: [parent.id, fork.id] }],
+      noRows,
+      noAttention,
+      { ...view(['custom:1']), includeSubagents: true },
+    )
+    expect(customWithSubagents[0]!.sessions.map(node => node.id)).toEqual([parent.id, subagent.id, fork.id, forkChild.id])
+    expect(customWithSubagents[0]!.sessions[1]).toMatchObject({ id: subagent.id, depth: 1, subagent: true, parentId: parent.id })
     expect(searchResults(
       sessions, [workspace('first', ['parent', 'fork'])], 'parent', noArchive, 'default',
       noAttention, { items: [], hasMore: false }, 10,

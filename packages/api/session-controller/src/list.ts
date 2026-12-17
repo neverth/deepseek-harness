@@ -5,7 +5,7 @@ import { scheduler } from 'node:timers/promises'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type { ImageAttachmentLimits } from '@deepseek-ai/dsh-attachment'
-import type { Session, SessionHeader, SessionId, SessionOrigin } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionHeader, SessionId, SessionOrigin } from '@deepseek-ai/dsh-session'
 import type { ProjectionSnapshot } from '@deepseek-ai/dsh-session-projection'
 import { SessionQueryError, type SessionRecord, type SessionSearchCursor } from '@deepseek-ai/dsh-session-query'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
@@ -18,6 +18,7 @@ import type {
   SessionListMetadata, SessionProjectionHints, SessionSearchItem,
   SessionSearchValue, SessionSummary,
 } from './types.ts'
+import type { ForkActorsStore } from './fork-actors.ts'
 
 const SEARCH_PROVIDER_CALL_LIMIT = 100
 const SESSION_SEARCH_QUERY_MAX_CHARS = 500
@@ -31,6 +32,78 @@ const imageLimitsSchema = z.object({
   maxImageDimension: z.number().int().positive(),
   mediaTypes: z.array(z.string()),
 }) as unknown as z.ZodType<ImageAttachmentLimits>
+
+/** Persisted fold state for the Session-initiator projection (v2). */
+export interface SessionInitiatorState {
+  /** Session id used by the wire view to consult persisted fork-actor metadata. */
+  readonly sessionId: string
+  /** Fork-inherited prefix cut: events below this seq belong to the source Session. */
+  readonly inheritedEventCount: number
+  /** First non-empty human sender committed at or after `inheritedEventCount`, or null. */
+  readonly own: string | null
+}
+
+const sessionInitiatorStateSchema = z.object({
+  sessionId: z.string(),
+  inheritedEventCount: z.number().int().nonnegative(),
+  own: z.string().nullable(),
+}).strict()
+
+/**
+ * Advance the Session-initiator projection by one committed event, latching the
+ * sender recorded on the first own (post-fork) human-authored `user/message`.
+ * Unrelated, inherited, or post-latch events return `state` unchanged.
+ * @param state - initiator state recorded before this event.
+ * @param event - next committed Session event.
+ * @returns updated state, or `state` unchanged.
+ */
+export function applySessionInitiator(
+  state: SessionInitiatorState,
+  event: SessionEvent,
+): SessionInitiatorState {
+  if (state.own !== null) return state
+  if (event.seq < state.inheritedEventCount) return state
+  if (event.type !== 'user/message' || event.data.source.kind !== 'user') return state
+  const source = event.data.source as { readonly sender?: unknown }
+  if (typeof source.sender !== 'string' || source.sender === '') return state
+  return { ...state, own: source.sender }
+}
+
+/** Persisted fold state for the Session-participants projection (v2). */
+export interface SessionParticipantsState {
+  /** Session id used by the wire view to include the recorded fork operator. */
+  readonly sessionId: string
+  /** Fork-inherited prefix cut: events below this seq belong to the source Session. */
+  readonly inheritedEventCount: number
+  /** Distinct non-empty human senders committed at or after `inheritedEventCount`. */
+  readonly participants: readonly string[]
+}
+
+const sessionParticipantsStateSchema = z.object({
+  sessionId: z.string(),
+  inheritedEventCount: z.number().int().nonnegative(),
+  participants: z.array(z.string()),
+}).strict()
+
+/**
+ * Advance the Session-participants projection by one committed event, recording
+ * each distinct non-empty sender on own (post-fork) human-authored `user/message` events.
+ * Unrelated, inherited, or already-recorded events return the same state reference.
+ * @param state - participants state observed before this event.
+ * @param event - next committed Session event.
+ * @returns updated state, or `state` unchanged.
+ */
+export function applySessionParticipants(
+  state: SessionParticipantsState,
+  event: SessionEvent,
+): SessionParticipantsState {
+  if (event.seq < state.inheritedEventCount) return state
+  if (event.type !== 'user/message' || event.data.source.kind !== 'user') return state
+  const source = event.data.source as { readonly sender?: unknown }
+  if (typeof source.sender !== 'string' || source.sender === '') return state
+  if (state.participants.includes(source.sender)) return state
+  return { ...state, participants: [...state.participants, source.sender] }
+}
 
 /**
  * Return the longest prefix containing at most `maximum` Unicode code points.
@@ -51,17 +124,58 @@ export function truncateUnicodeCodePoints(value: string, maximum: number): strin
 
 /** Owns list projection registration, bounded cold summaries, and authorized search. */
 export class ApiSessionList {
+  /** Stable wire array cache per SessionParticipantsState so unchanged views keep `Object.is` identity. */
+  private readonly participantsViewCache = new WeakMap<
+    SessionParticipantsState,
+    { readonly actor: string | undefined; readonly value: readonly string[] }
+  >()
+
   /**
    * @param ctx - Host context carrying Session, query, persistence, and projection services.
    * @param workSliceMs - Resolved positive integral list-work budget in milliseconds.
+   * @param forkActors - Optional store of persisted fork-operator labels.
    */
-  constructor(private readonly ctx: Context, private readonly workSliceMs: number) {}
+  constructor(
+    private readonly ctx: Context,
+    private readonly workSliceMs: number,
+    private readonly forkActors?: ForkActorsStore,
+  ) {}
 
   /**
    * Acquire projection readers before exposing dependent operations.
    * @returns when all required registrations are ready.
    */
   async initialize(): Promise<void> {
+    await this.ctx.sessionProjections.register<'sessionInitiator', SessionInitiatorState>({
+      key: 'sessionInitiator',
+      stateSchema: sessionInitiatorStateSchema,
+      init: (header, inheritedEventCount) => ({
+        sessionId: header.id,
+        inheritedEventCount: Number(inheritedEventCount),
+        own: null,
+      }),
+      apply: applySessionInitiator,
+      wire: {
+        viewSchema: z.string().nullable(),
+        view: state => this.forkActors?.get(state.sessionId) ?? state.own,
+      },
+      stateVersion: 2,
+    })
+    await this.ctx.sessionProjections.register<'sessionParticipants', SessionParticipantsState>({
+      key: 'sessionParticipants',
+      stateSchema: sessionParticipantsStateSchema,
+      init: (header, inheritedEventCount) => ({
+        sessionId: header.id,
+        inheritedEventCount: Number(inheritedEventCount),
+        participants: [],
+      }),
+      apply: applySessionParticipants,
+      wire: {
+        viewSchema: z.array(z.string()),
+        view: state => this.participantsViewOf(state),
+      },
+      stateVersion: 2,
+    })
     await this.ctx.sessionProjections.register<'imageLimits', null>({
       key: 'imageLimits',
       stateSchema: z.null(),
@@ -290,13 +404,48 @@ export class ApiSessionList {
       // fold. The watermark is the stored record's own. A record written under
       // an earlier Session format still lends its title.
       const projections = this.ctx.sessionProjections
-      return hintsOf('cached', projections.getProjectionsFromCache(header, keys)
+      const hints = hintsOf('cached', projections.getProjectionsFromCache(header, keys)
         ?? projections.getProjectionsFromCache(header, ['title'], { acceptLowerFormatVersion: true }))
+      return this.applyForkActorToHints(header.id, hints)
     } catch (error) {
       this.ctx.logger.warn(
         `api-session.list: projection column for "${header.id}" failed; serving the row without it: ${String(error)}`,
       )
       return undefined
+    }
+  }
+
+  private participantsViewOf(state: SessionParticipantsState): readonly string[] {
+    const actor = this.forkActors?.get(state.sessionId)
+    if (actor === undefined || state.participants.includes(actor)) return state.participants
+    const cached = this.participantsViewCache.get(state)
+    if (cached !== undefined && cached.actor === actor) return cached.value
+    const value = [actor, ...state.participants]
+    this.participantsViewCache.set(state, { actor, value })
+    return value
+  }
+
+  private applyForkActorToHints(
+    sessionId: string,
+    hints: SessionProjectionHints | undefined,
+  ): SessionProjectionHints | undefined {
+    const actor = this.forkActors?.get(sessionId)
+    if (actor === undefined) return hints
+    const prevValues = hints?.values ?? {}
+    const prevParticipants = Array.isArray(prevValues.sessionParticipants)
+      ? prevValues.sessionParticipants
+      : []
+    const nextParticipants = prevParticipants.includes(actor)
+      ? prevParticipants
+      : [actor, ...prevParticipants]
+    return {
+      kind: hints?.kind ?? 'cached',
+      asOfSeq: hints?.asOfSeq ?? 0,
+      values: {
+        ...prevValues,
+        sessionInitiator: actor,
+        sessionParticipants: nextParticipants,
+      },
     }
   }
 }

@@ -772,6 +772,16 @@ export class ChatViewport {
   }
 
   /**
+   * Align one loaded chat anchor key below the scrollport's top edge.
+   * @param anchorKey - node or flow anchor key from the committed Chat order.
+   * @returns the actual landing, or null when the anchor is unavailable.
+   */
+  scrollToAnchorKey(anchorKey: string): ViewportLanding | null {
+    const row = this.anchor(anchorKey, 'node') ?? this.anchor(anchorKey)
+    return row === null ? null : this.align(row, 24, null)
+  }
+
+  /**
    * Align the nearest available fallback for an unavailable turn anchor.
    * @param turn - minimum turn number for a mounted fallback row.
    * @returns the fallback landing, or null when no eligible row exists.

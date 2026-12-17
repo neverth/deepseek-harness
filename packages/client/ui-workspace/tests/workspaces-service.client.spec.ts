@@ -237,6 +237,26 @@ class FakeWorkspaces implements IWorkspaces {
       pinnedSessionIds: state.pinnedSessionIds.filter(id => id !== sessionId),
     }))
   }
+
+  hostGroups: readonly import('@deepseek-ai/dsh-api-workspace-controller/client').AgentGroupView[] = []
+  savedGroups: readonly (readonly import('@deepseek-ai/dsh-api-workspace-controller/client').AgentGroupView[])[] = []
+
+  async listGroups(): Promise<readonly import('@deepseek-ai/dsh-api-workspace-controller/client').AgentGroupView[]> {
+    return this.hostGroups
+  }
+
+  async saveGroups(groups: readonly import('@deepseek-ai/dsh-api-workspace-controller/client').AgentGroupView[]): Promise<void> {
+    this.hostGroups = groups
+    this.savedGroups = [...this.savedGroups, groups]
+  }
+
+  async getActorPreference(): Promise<{ readonly onlyMine: boolean }> {
+    return { onlyMine: false }
+  }
+
+  async setActorPreference(_actor: string, onlyMine: boolean): Promise<{ readonly onlyMine: boolean }> {
+    return { onlyMine }
+  }
 }
 
 const listing: DirectoryListing = {
@@ -279,6 +299,7 @@ interface BenchOptions {
   readonly workspaces?: WorkspaceSnapshot
   readonly sessions?: SessionListState
   readonly configureSessions?: (sessions: FakeSessions) => void
+  readonly launch?: import('../src/client/launch.ts').WorkspaceLaunch
 }
 
 function bench(options: BenchOptions = {}) {
@@ -293,7 +314,7 @@ function bench(options: BenchOptions = {}) {
   const layout = new LayoutController({
     selectPanel: vi.fn(), retainMainPanels: vi.fn(),
     setSidebar: vi.fn(), toggleSidebar: vi.fn(), setViewportWidth: vi.fn(),
-    setRightbar: vi.fn(), openRightbar: vi.fn(), closeRightbar: vi.fn(),
+    setRightbar: vi.fn(), openRightbar: vi.fn(), closeRightbar: vi.fn(), setConversationRail: vi.fn(),
   }, () => true, createSnapshotStore({ activePanelId: null }))
   const selectPanel = vi.spyOn(layout, 'selectPanel')
   ctx.provide('layout', layout)
@@ -312,9 +333,10 @@ function bench(options: BenchOptions = {}) {
     directoryPicker.remote,
     workspaces,
     sessions,
-    view.actions,
+    view,
     notify,
     createSnapshotStore<number | undefined>(10),
+    options.launch,
   )
   return { ctx, directoryPicker, sessions, uiWorkspace, workspaces, layout, selectPanel, view, notify, requestDraftInitialization, status }
 }
@@ -491,7 +513,7 @@ describe('UiWorkspaceService', () => {
     const owner = runtime.ctx.isolate('uiWorkspace').isolate('uiSession')
     owner.provide('uiSession', { sessionStatus: b.status } as never)
     const uiWorkspace = new UiWorkspaceService(
-      owner, b.directoryPicker.remote, b.workspaces, sessions, b.view.actions, b.notify,
+      owner, b.directoryPicker.remote, b.workspaces, sessions, b.view, b.notify,
       createSnapshotStore<number | undefined>(10),
     )
     uiWorkspace.openSession(sid('a'))
@@ -742,6 +764,44 @@ describe('UiWorkspaceService', () => {
       a: ['forked', 'one', 'source', 'three'],
       [FLAT_SESSION_ORDER_KEY]: ['one', 'forked', 'source', 'three'],
     })
+  })
+
+  it.each(['updated', 'manual'] as const)('inherits the source custom group directly above its source in %s order', async (orderBy) => {
+    const members = [sid('one'), sid('source'), sid('three')]
+    const b = bench({
+      workspaces: workspaceState([workspace(wid('a'), members)]),
+      sessions: sessionState([
+        summary('one', { updatedAt: 3 }), summary('source', { updatedAt: 2 }), summary('three', { updatedAt: 1 }),
+      ]),
+    })
+    b.view.actions.createCustomGroup('模型上线测试')
+    const groupId = b.view.getSnapshot().customGroups[0]!.id
+    for (const id of members) b.view.actions.moveCustomMember(id, groupId)
+    if (orderBy === 'manual') {
+      b.view.actions.setOrderBy('manual', { a: members, [FLAT_SESSION_ORDER_KEY]: members })
+    }
+    b.sessions.fork.mockImplementationOnce(async (options) => {
+      options.onCreated?.(sid('forked'))
+      return sid('forked')
+    })
+
+    await b.uiWorkspace.forkSession(sid('source'))
+
+    expect(b.view.getSnapshot().customMembers[groupId]).toEqual(['one', 'forked', 'source', 'three'])
+  })
+
+  it('keeps an existing custom group assignment on the forked child', async () => {
+    const b = manualForkBench()
+    b.view.actions.createCustomGroup('来源分组')
+    b.view.actions.createCustomGroup('已有分组')
+    const [sourceGroup, existingGroup] = b.view.getSnapshot().customGroups
+    b.view.actions.moveCustomMember(sid('source'), sourceGroup!.id)
+    b.view.actions.moveCustomMember(sid('forked'), existingGroup!.id)
+
+    await b.uiWorkspace.forkSession(sid('source'))
+
+    expect(b.view.getSnapshot().customMembers[sourceGroup!.id]).toEqual(['source'])
+    expect(b.view.getSnapshot().customMembers[existingGroup!.id]).toEqual(['forked'])
   })
 
   it('moves a fork child that is already a member above its source', async () => {
@@ -1811,5 +1871,92 @@ describe('UiWorkspaceService', () => {
     await expect(b.uiWorkspace.createDirectory('/home/u', 'new')).rejects.toMatchObject({
       rpcError: { code: 'directory-picker/exists' },
     })
+  })
+
+  it('starts a blank inside an explicit custom group and tracks launchGroupState on modellaunch pages', async () => {
+    const b = bench({
+      launch: { template: 'modellaunch', groupId: undefined },
+      workspaces: workspaceState([
+        workspace(wid('a'), [sid('s1')], '/w/a'),
+        workspace(wid('b'), [sid('s2')], '/w/b'),
+      ]),
+      sessions: sessionState([
+        summary('s1', { cwd: '/w/a', updatedAt: 2 }),
+        summary('s2', { cwd: '/w/b', updatedAt: 1 }),
+      ]),
+    })
+    b.view.actions.createCustomGroup('模型上线测试-2612101416', 'zhangchen')
+    const groupId = b.view.getSnapshot().customGroups[0]!.id
+    b.view.actions.moveCustomMember(sid('s2'), groupId)
+    b.view.actions.setGroupExpanded(groupId, false)
+    await vi.waitFor(() => {
+      expect(b.sessions.create).toHaveBeenCalled()
+    })
+    b.sessions.create.mockClear()
+    b.sessions.create.mockResolvedValueOnce(sid('blank-in-group'))
+
+    expect(b.uiWorkspace.launchGroupState.getSnapshot()).toBeNull()
+
+    b.uiWorkspace.startSession(undefined, { groupId })
+    await vi.waitFor(() => {
+      expect(b.view.getSnapshot().customMembers[groupId]).toContain(sid('blank-in-group'))
+    })
+    expect(b.sessions.create).toHaveBeenCalledWith({ workspaceId: wid('b') })
+    expect(b.view.getSnapshot().groupExpansion[groupId]).toBe(true)
+    expect(b.uiWorkspace.launchState.getSnapshot()).toEqual({
+      template: 'modellaunch',
+      groupId,
+      sessionId: 'blank-in-group',
+    })
+    expect(b.uiWorkspace.launchGroupState.getSnapshot()).toEqual({
+      id: groupId,
+      name: '模型上线测试-2612101416',
+      creator: 'zhangchen',
+    })
+
+    // Renaming the active group updates launchGroupState immediately.
+    b.view.actions.renameCustomGroup(groupId, '重命名后的分组')
+    expect(b.uiWorkspace.launchGroupState.getSnapshot()).toEqual({
+      id: groupId,
+      name: '重命名后的分组',
+      creator: 'zhangchen',
+    })
+
+    // Starting a fresh independent task clears both launch groupId and launchGroupState.
+    b.sessions.create.mockResolvedValueOnce(sid('fresh-blank'))
+    b.uiWorkspace.startSession(undefined, { newGroup: true })
+    await vi.waitFor(() => {
+      expect(b.uiWorkspace.launchState.getSnapshot().groupId).toBeUndefined()
+    })
+    expect(b.uiWorkspace.launchGroupState.getSnapshot()).toBeNull()
+  })
+
+  it('opens the exact deep-linked session= over the group first member and expands its group', async () => {
+    const b = bench({
+      launch: { template: 'modellaunch', groupId: 'custom:1', sessionId: 's2' },
+      workspaces: workspaceState([
+        workspace(wid('a'), [sid('s1'), sid('s2')], '/w/a'),
+      ]),
+      sessions: sessionState([
+        summary('s1', { cwd: '/w/a', updatedAt: 2 }),
+        summary('s2', { cwd: '/w/a', updatedAt: 1 }),
+      ], 'pending'),
+    })
+    b.view.actions.createCustomGroup('dpsk1017', 'liyang.112')
+    const groupId = b.view.getSnapshot().customGroups[0]!.id
+    b.view.actions.moveCustomMember(sid('s1'), groupId)
+    b.view.actions.moveCustomMember(sid('s2'), groupId)
+    b.view.actions.setGroupExpanded(groupId, false)
+
+    b.sessions.list.set(sessionState([
+      summary('s1', { cwd: '/w/a', updatedAt: 2 }),
+      summary('s2', { cwd: '/w/a', updatedAt: 1 }),
+    ], 'ready'))
+
+    await vi.waitFor(() => {
+      expect(b.sessions.retain).toHaveBeenCalledWith(sid('s2'), { source: 'mainView', facets: { conversation: true } })
+    })
+    expect(b.view.getSnapshot().groupExpansion[groupId]).toBe(true)
+    expect(b.uiWorkspace.launchState.getSnapshot().sessionId).toBe('s2')
   })
 })
