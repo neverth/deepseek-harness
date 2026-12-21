@@ -8,7 +8,10 @@
   "include": [
     "src/index.ts",
     "src/shared.ts",
-    "src/view-store.ts"
+    "src/view-store.ts",
+    "src/model-launch-scanner.ts",
+    "src/model-launch-store.ts",
+    "src/actor-avatars.ts"
   ],
   "references": [
     { "path": "../../../vendor/cordis" },
@@ -18,6 +21,8 @@
     { "path": "../../host/webserver" },
     { "path": "../../core/session" },
     { "path": "../../session/session-title" },
+    { "path": "../../workspace/agent-groups" },
+    { "path": "../../workspace/workspace" },
     { "path": "../../api/session-controller/tsconfig.host.json" }
   ]
 }

@@ -3314,6 +3314,7 @@ describe('custom grouping', () => {
   })
 
   it('keeps collaborator and uncached sessions inside actor-created groups under Only mine', () => {
+    window.history.replaceState(null, '', '/?template=modellaunch&view=sessions')
     const b = mount({
       useLaunch: selector => selector({ template: 'modellaunch', groupId: 'custom:1' }),
       useOnlyMine: selector => selector(true),
@@ -3350,6 +3351,7 @@ describe('custom grouping', () => {
     expect(screen.getByText('parent').closest('[role="treeitem"]')?.getAttribute('aria-selected')).toBe('true')
     ordinary.view.unmount()
 
+    window.history.replaceState(null, '', '/?template=modellaunch&view=sessions')
     const templated = mount({
       useLaunch: selector => selector({ template: 'modellaunch', groupId: 'custom:1' }),
       useSessions: hook(sessionState([parent, child], { main: child.id })),

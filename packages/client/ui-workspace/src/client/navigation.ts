@@ -977,9 +977,8 @@ function creationFailureMessage(error: unknown): string {
  * @returns the ten-digit stamp.
  */
 function launchGroupStamp(now: Date): string {
-  return [now.getFullYear() % 100, now.getMonth() + 1, now.getDate(), now.getHours(), now.getMinutes()]
-    .map(part => String(part).padStart(2, '0'))
-    .join('')
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  return `${pad(now.getFullYear() % 100)}-${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`
 }
 
 /** The model-launch Workspace, so the templated home does not depend on recency. */

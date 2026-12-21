@@ -7,6 +7,8 @@ import type { WorkspaceLaunch } from '@deepseek-ai/dsh-client-ui-primitives/clie
 import type {
   HostObservable, InjectFace, PropsHooks, PropsLocale, PropsRuntime,
 } from '@deepseek-ai/dsh-client-ui-slots/client'
+import { SharedSessionAvatarStack } from './rows/ActorAvatars.tsx'
+import { collectSessionActors } from './rows/model-launch-buckets.ts'
 import css from './SessionInitiatorBadge.module.css'
 
 /** Injected launch state shared by the row-trailing and hover-card initiator views. */
@@ -28,18 +30,20 @@ type HoverProps =
   & InjectFace<SessionInitiatorInjected>
   & PropsHooks<SessionInitiatorInjected['hooks']>
 
-/** Compact initiator tag shown at the end of a Session row on `template=modellaunch`. */
+/** Compact Feishu avatar stack (initiator + participants) at the end of a Session row on `template=modellaunch`. */
 export function SessionInitiatorTrailing({ sessionId, useSessions, useLaunch, t }: TrailingProps) {
   const launch = useLaunch(s => s)
-  const initiator = useSessions(list => list.byId[sessionId]?.projectionValues?.sessionInitiator ?? null)
-  if (launch.template !== 'modellaunch' || initiator === null || initiator === '') return null
+  const summary = useSessions(list => list.byId[sessionId])
+  if (launch.template !== 'modellaunch') return null
+  const actors = collectSessionActors(summary)
+  if (actors.length === 0) return null
   return (
     <span
-      className={css.trailing}
-      title={t('initiator.label', { actor: initiator })}
+      style={{ display: 'inline-flex', alignItems: 'center' }}
       data-session-initiator=""
+      aria-label={t('initiator.label', { actor: actors[0]! })}
     >
-      {initiator}
+      <SharedSessionAvatarStack actors={actors} />
     </span>
   )
 }

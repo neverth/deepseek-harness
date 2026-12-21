@@ -24,6 +24,7 @@ import { abbreviateHomePath } from '@deepseek-ai/dsh-util-workspace-path'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionDragType, WorkspaceBrowserProps } from '../contract/slots.ts'
 import type { GroupNode, SearchResultNode, SessionNode } from '../tree.ts'
+import { SharedCreatorAvatar } from './ActorAvatars.tsx'
 import css from './Rows.module.css'
 
 /** Sidebar-owned layout values needed by row copies mounted outside the sidebar. */
@@ -60,12 +61,15 @@ function displayTitle(node: SessionNode, t: RowTranslate): string {
 
 /** Localized compact relative time ("刚刚"/"5分钟" in zh, "now"/"5min" in en). */
 function timeLabel(updatedAt: number, now: number, t: RowTranslate): string {
+  // 无有效时间戳（如冷子会话 updatedAt=0 而当前时间为真实纪元）不显示“57年”假时间。
+  if (!Number.isFinite(updatedAt) || (updatedAt <= 0 && now > 86_400_000)) return ''
   const { unit, n } = relativeTime(updatedAt, now)
   return unit === 'now' ? t('time.now') : t(`time.${unit}`, { n })
 }
 
 /** Hover-card variant: distances wrap in the ago template; the now bucket stays bare (no "now ago"). */
 function hoverTimeLabel(updatedAt: number, now: number, t: RowTranslate): string {
+  if (!Number.isFinite(updatedAt) || (updatedAt <= 0 && now > 86_400_000)) return ''
   const { unit, n } = relativeTime(updatedAt, now)
   return unit === 'now' ? t('time.now') : t('time.ago', { t: t(`time.${unit}`, { n }) })
 }
@@ -219,6 +223,11 @@ function ProjectRow({
   const menuOpener = useId()
   const menuOpen = useContextMenuOpener(opener => opener === menuOpener)
   const dragPreview = useRowDragPreview(css.dragPreview as string, DRAG_PREVIEW_PROPERTIES)
+  const [now] = useState(() => Date.now())
+  const latestGroupUpdatedAt = showCreator && custom
+    ? row.sessions.reduce((latest, s) => (s.updatedAt > latest ? s.updatedAt : latest), 0)
+    : 0
+  const groupTimeText = latestGroupUpdatedAt > 0 ? timeLabel(latestGroupUpdatedAt, now, t) : ''
   const workspaceMenuTarget = row.workspaceId !== undefined && row.cwd !== undefined
     ? { workspaceId: row.workspaceId, path: row.cwd } : undefined
   const [customMenuOpen, setCustomMenuOpen] = useState(false)
@@ -262,15 +271,16 @@ function ProjectRow({
       <span className={css.projectText}>
         <span className={css.title}>{label}</span>
       </span>
-      {showCreator && custom && row.creator !== undefined && (
+      {showCreator && custom && (row.creator !== undefined || groupTimeText !== '') && (
         <span className={css.rowResting}>
-          <span
-            className={css.actorTag}
-            title={t('initiator.label', { actor: row.creator })}
-            data-group-creator=""
-          >
-            {row.creator}
-          </span>
+          {groupTimeText !== '' && (
+            <span className={clsx(css.time, css.timestamp)}>{groupTimeText}</span>
+          )}
+          {row.creator !== undefined && (
+            <span data-group-creator="" style={{ display: 'inline-flex', alignItems: 'center' }}>
+              <SharedCreatorAvatar actor={row.creator} />
+            </span>
+          )}
         </span>
       )}
       <span className={css.rowActions} onClick={(e) => { e.stopPropagation() }}>

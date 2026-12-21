@@ -61,7 +61,7 @@ describe('SessionInitiatorBadge', () => {
       t,
     } as Parameters<typeof SessionInitiatorTrailing>[0]
     const modellaunchTrailing = render(<SessionInitiatorTrailing {...modellaunchTrailingProps} />)
-    expect(modellaunchTrailing.container.querySelector('[data-session-initiator]')?.textContent).toBe('liyang.112')
+    expect(modellaunchTrailing.container.querySelector('[data-session-initiator]')?.getAttribute('aria-label')).toBe('发起人：liyang.112')
 
     const modellaunchHoverProps = {
       sessionId: id,

@@ -38,12 +38,12 @@ describe('createLayoutStore', () => {
     expect(write).not.toHaveBeenCalled()
   })
 
-  it('clamps the sidebar to 264–420px', () => {
+  it('clamps the sidebar to 264–640px', () => {
     const { store, actions } = createLayoutStore().create()
     actions.setSidebar(1)
     expect(store.getSnapshot().layoutInfo.sidebar).toBe(264)
     actions.setSidebar(9999)
-    expect(store.getSnapshot().layoutInfo.sidebar).toBe(420)
+    expect(store.getSnapshot().layoutInfo.sidebar).toBe(640)
   })
 
   it('toggles the wide sidebar between closed and default width', () => {
@@ -92,7 +92,7 @@ describe('saved widths', () => {
 
   it('clamps saved widths into their drag ranges and leaves the right ceiling to the frame', () => {
     expect(restored({ sidebar: 1, rightbar: 1 })).toEqual({ sidebar: 264, rightbar: 300 })
-    expect(restored({ sidebar: 9999, rightbar: 2400.4 })).toEqual({ sidebar: 420, rightbar: 2400 })
+    expect(restored({ sidebar: 9999, rightbar: 2400.4 })).toEqual({ sidebar: 640, rightbar: 2400 })
   })
 
   it('reopens a saved closed sidebar at the default width', () => {

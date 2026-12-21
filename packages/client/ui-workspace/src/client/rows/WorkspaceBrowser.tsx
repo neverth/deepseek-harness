@@ -40,11 +40,12 @@ import {
   owningParentFolder, pinCurrentBlank, reconcileManualOrder, sessionMemberIds, UNGROUPED_KEY,
 } from '../tree.ts'
 import { ProjectRowItem, SearchResultItem, SessionNodeItem } from './Rows.tsx'
-import { FLAT_SESSION_ORDER_KEY, type SessionGroupBy } from '../stores.ts'
+import { FLAT_SESSION_ORDER_KEY, nextCustomGroupId, type SessionGroupBy } from '../stores.ts'
 import { MODEL_LAUNCH_WORKSPACE_TITLE } from '../launch.ts'
 import { filterCustomGroupsForActor, filterUngroupedSessionsForActor } from '../only-mine.ts'
 import { WorkspacePickFlow, type WorkspacePickFlowHandle } from '../WorkspacePicker.tsx'
 import { CustomGroupTree, type CustomGroupTreeProps, NewGroupInput, useCustomGroupModels } from './CustomGroupTree.tsx'
+import { ModelLaunchGroupTree, type ModelLaunchGroupTreeProps } from './ModelLaunchGroupTree.tsx'
 import { useDragAutoScroll, useNativeDragAcceptance, workspaceGroupHalf } from './drag-auto-scroll.ts'
 import { raiseWatermarks, requiredWatermark, SESSION_WATERMARK_BASE, watermarkRows } from './watermark.ts'
 import css from './WorkspaceBrowser.module.css'
@@ -58,6 +59,37 @@ const EXPAND_SLIDE_MS = 300
 const SEARCH_DEBOUNCE_MS = 250
 /** `session.search` wire bound, measured in JavaScript UTF-16 code units. */
 const SEARCH_QUERY_MAX_CODE_UNITS = 500
+/** `template=modellaunch` 侧栏视图 URL query 参数名（`models` | `sessions`）。 */
+const MODEL_LAUNCH_VIEW_PARAM = 'view'
+type ModelLaunchSidebarTab = 'sessions' | 'modellaunch'
+
+function parseModelLaunchTabFromSearch(search: string): ModelLaunchSidebarTab | undefined {
+  const raw = new URLSearchParams(search).get(MODEL_LAUNCH_VIEW_PARAM)?.trim().toLowerCase()
+  if (raw === 'sessions') return 'sessions'
+  if (raw === 'models' || raw === 'modellaunch') return 'modellaunch'
+  return undefined
+}
+
+function readModelLaunchSidebarTab(): ModelLaunchSidebarTab {
+  if (typeof window === 'undefined') return 'modellaunch'
+  // URL 显式指定优先，未指定时默认进入「模型上线测试」视图。
+  return parseModelLaunchTabFromSearch(window.location.search) ?? 'modellaunch'
+}
+
+function syncModelLaunchViewUrl(tab: ModelLaunchSidebarTab): void {
+  if (typeof window === 'undefined') return
+  try {
+    const url = new URL(window.location.href)
+    const beforeHref = `${url.pathname}${url.search}${url.hash}`
+    url.searchParams.set(MODEL_LAUNCH_VIEW_PARAM, tab === 'sessions' ? 'sessions' : 'models')
+    const nextHref = `${url.pathname}${url.search}${url.hash}`
+    if (nextHref !== beforeHref) {
+      window.history.replaceState(window.history.state, '', nextHref)
+    }
+  } catch {
+    // 忽略沙箱环境下的 history 限制。
+  }
+}
 
 /** Keep controlled input and RPC payload inside the session.search wire contract. */
 function sanitizeSearchQuery(value: string): string {
@@ -949,7 +981,33 @@ export function WorkspaceBrowser({
   const sessionOrderByAccount = useStore(s => s.sessionOrderByAccount)
   const customGroups = useStore(s => s.customGroups)
   const customMembers = useStore(s => s.customMembers)
+  const customGroupSeq = useStore(s => s.customGroupSeq)
+  const allCustomGroupNames = useMemo(() => customGroups.map(group => group.name), [customGroups])
+  const createGroupInProject = useCallback((name: string): string => {
+    const id = nextCustomGroupId(customGroupSeq)
+    createCustomGroup(name)
+    return id
+  }, [createCustomGroup, customGroupSeq])
   const templateMode = launch.template === 'modellaunch'
+  const [modelLaunchTab, setModelLaunchTab] = useState<ModelLaunchSidebarTab>(readModelLaunchSidebarTab)
+  const pickModelLaunchTab = useCallback((next: ModelLaunchSidebarTab): void => {
+    setModelLaunchTab(next)
+    if (templateMode) syncModelLaunchViewUrl(next)
+  }, [templateMode])
+  useEffect(() => {
+    if (!templateMode) return
+    syncModelLaunchViewUrl(modelLaunchTab)
+  }, [modelLaunchTab, templateMode])
+  useEffect(() => {
+    if (!templateMode || typeof window === 'undefined') return
+    const onPopState = (): void => {
+      const fromUrl = parseModelLaunchTabFromSearch(window.location.search)
+      if (fromUrl !== undefined) setModelLaunchTab(fromUrl)
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => { window.removeEventListener('popstate', onPopState) }
+  }, [templateMode])
+  const inModelLaunchView = templateMode && modelLaunchTab === 'modellaunch'
   const focusedGroupId = templateMode ? launch.groupId : undefined
   const shownGroupBy = templateMode ? 'custom' : groupBy
   const shownCustomGroups = useMemo(() => {
@@ -1267,10 +1325,38 @@ export function WorkspaceBrowser({
   const closePicker = useCallback((): void => { closeAddWorkspace() }, [closeAddWorkspace])
   return (
     <div className={clsx(css.root, !wide && css.rail)}>
+      {wide && templateMode && (
+        <div className={css.viewTabsWrap} data-modellaunch-view-tabs="">
+          <div className={css.viewTabs} role="tablist" aria-label={t('section.sessions')}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={modelLaunchTab === 'sessions'}
+              className={clsx(css.viewTab, modelLaunchTab === 'sessions' && css.viewTabActive)}
+              onClick={() => { pickModelLaunchTab('sessions') }}
+            >
+              {t('modelLaunchView.tab.sessions')}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={modelLaunchTab === 'modellaunch'}
+              className={clsx(css.viewTab, modelLaunchTab === 'modellaunch' && css.viewTabActive)}
+              onClick={() => { pickModelLaunchTab('modellaunch') }}
+            >
+              {t('modelLaunchView.tab.models')}
+            </button>
+          </div>
+        </div>
+      )}
       <div className={clsx(css.sectionHeader, wide && searchSpacingMotionEnabled && css.searchSpacingMotion)} data-sidebar-workspace-header="">
         {wide && (
           <span className={clsx(css.sectionLabel, css.wide, searchExpanded && css.sectionLabelHidden)}>
-            {groupBy === 'flat' || groupBy === 'custom' ? t('section.sessions') : t('section.workspaces')}
+            {inModelLaunchView
+              ? t('modelLaunchView.tab.models')
+              : templateMode
+                ? t('modelLaunchView.tab.sessions')
+                : (groupBy === 'flat' || groupBy === 'custom' ? t('section.sessions') : t('section.workspaces'))}
           </span>
         )}
         {wide && (
@@ -1441,7 +1527,38 @@ export function WorkspaceBrowser({
       {/* Always-mounted seat keeps the region's flex slot while the list
           itself is wide-only. */}
       <div ref={wide ? bindScrollerRef : undefined} className={css.listArea} data-sidebar-list-area="">
-        {wide && (normalizedQuery !== ''
+        {wide && (inModelLaunchView
+          ? (
+            <ModelLaunchGroupTree
+              useSessionAccess={useSessionAccess}
+              useWorkspaceAccess={useWorkspaceAccess}
+              useRemoteAccess={useRemoteAccess}
+              usePanelInfo={usePanelInfo}
+              list={list}
+              groups={customMemberships}
+              rawMembersByGroupId={customMembers}
+              focusedGroupId={focusedGroupId}
+              existingGroupNames={allCustomGroupNames}
+              orderBy={orderBy}
+              rowState={rowState}
+              query={normalizedQuery}
+              useSessionStatus={useSessionStatus}
+              open={guardedOpen}
+              onSessionRenameRequest={requestSessionRename}
+              onAcknowledge={acknowledgeCompletion}
+              renderSlot={renderSlot as ModelLaunchGroupTreeProps['renderSlot']}
+              renderFactorySlot={renderFactorySlot}
+              useContextMenu={useContextMenu}
+              useContextMenuOpener={useContextMenuOpener}
+              onRenameGroup={renameCustomGroup}
+              onCreateInGroup={(groupId) => { startSession(undefined, { groupId }) }}
+              onCreateGroupInProject={createGroupInProject}
+              revealSessionId={revealSessionId}
+              onSessionRevealed={acknowledgeSessionReveal}
+              t={t}
+            />
+          )
+          : normalizedQuery !== ''
           ? (
             <SearchResults
               usePanelInfo={usePanelInfo}
