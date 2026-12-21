@@ -36,6 +36,8 @@ const MODEL_LAUNCH_VIEW_ENDPOINT = 'api/personal/model-launch-view'
 const DEFAULT_EXPANDED_BUCKETS = 4
 /** 后台预取飞书头像后的静默回刷延时（最多回刷 2 次）。 */
 const AVATAR_RETRY_DELAYS_MS = [2_000, 4_500] as const
+/** 模块级缓存：切回「全量会话」再切回「模型上线测试」时 0ms 秒开，后台静默刷新。 */
+let cachedModelLaunchPayload: ModelLaunchViewPayload | undefined
 
 const TONE_CLASS: Readonly<Record<HardwareTone, string | undefined>> = {
   tpu: css.toneTpu,
@@ -233,8 +235,10 @@ export function ModelLaunchGroupTree({
   revealSessionId,
   t,
 }: ModelLaunchGroupTreeProps) {
-  const [payload, setPayload] = useState<ModelLaunchViewPayload>({ groups: {}, actors: {} })
-  const [loaded, setLoaded] = useState(false)
+  const [payload, setPayload] = useState<ModelLaunchViewPayload>(
+    () => cachedModelLaunchPayload ?? { groups: {}, actors: {} },
+  )
+  const [loaded, setLoaded] = useState(() => cachedModelLaunchPayload !== undefined)
   const [brokenActors, setBrokenActors] = useState<ReadonlySet<string>>(() => new Set())
   const [bucketToggle, setBucketToggle] = useState<Readonly<Record<string, boolean>>>({})
   const [expandedAllGroupsInBucket, setExpandedAllGroupsInBucket] = useState<ReadonlySet<string>>(() => new Set())
@@ -288,11 +292,14 @@ export function ModelLaunchGroupTree({
       const data = await response.json() as Partial<ModelLaunchViewPayload>
       const nextGroups = data.groups ?? {}
       const nextActors = data.actors ?? {}
-      setPayload({ groups: nextGroups, actors: nextActors })
+      const nextPayload = { groups: nextGroups, actors: nextActors }
+      cachedModelLaunchPayload = nextPayload
+      setPayload(nextPayload)
       mergeActorProfiles(nextActors)
       setLoaded(true)
       const delay = AVATAR_RETRY_DELAYS_MS[retryIndex]
-      if (delay !== undefined && allActors.some(a => nextActors[a]?.avatarUrl === undefined)) {
+      const actorList = actorsSignature === '' ? [] : actorsSignature.split(',')
+      if (delay !== undefined && actorList.some(a => nextActors[a]?.avatarUrl === undefined)) {
         window.clearTimeout(retryTimerRef.current)
         retryTimerRef.current = window.setTimeout(() => {
           void fetchView(retryIndex + 1)
@@ -302,7 +309,7 @@ export function ModelLaunchGroupTree({
       // 网络波动或离线时保持已有视图，不抛出未捕获异常。
       setLoaded(true)
     }
-  }, [actorsSignature, allActors])
+  }, [actorsSignature])
 
   useEffect(() => {
     void fetchView(0)

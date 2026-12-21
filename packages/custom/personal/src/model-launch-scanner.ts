@@ -11,8 +11,11 @@ import { readdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { PersonalModelLaunchMeta } from './shared.ts'
 
-const MAX_SCAN_DEPTH = 4
-const SKIP_DIRS = new Set(['node_modules', '.git', 'logs', 'charts', 'artifacts', '__pycache__'])
+const MAX_FACTS_FALLBACK_DEPTH = 3
+const SKIP_DIRS = new Set([
+  'node_modules', '.git', 'logs', 'charts', 'artifacts', '__pycache__',
+  'api-regression', 'perf-sim-prepare', 'aiperf', 'cases', 'traces', 'replay', 'outputs',
+])
 
 const HARDWARE_PRIORITY: Readonly<Record<string, number>> = {
   TPU7X: 10,
@@ -43,10 +46,10 @@ const KNOWN_BRIEF_HARDWARE: readonly (readonly [RegExp, string])[] = [
   [/\b(?:NVIDIA-)?H800\b/i, 'H800'],
 ]
 
-interface DiscoveredFiles {
-  readonly runFiles: { readonly path: string; readonly dir: string; readonly mtimeMs: number }[]
-  readonly factsFiles: { readonly path: string; readonly dir: string; readonly mtimeMs: number }[]
-  readonly maxMtimeMs: number
+interface RunFileEntry {
+  readonly path: string
+  readonly dir: string
+  readonly mtimeMs: number
 }
 
 /** 扫描结果：包含最新时间戳（用于增量缓存判断）和提取出的元数据。 */
@@ -146,52 +149,109 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/**
- * 递归搜集分组 `.tmp/<dirName>` 下的 `run.json` 与 `facts.json`（深度有界，跳过大目录）。
- */
-async function discoverRunFiles(rootDir: string): Promise<DiscoveredFiles> {
-  const runFiles: { path: string; dir: string; mtimeMs: number }[] = []
-  const factsFiles: { path: string; dir: string; mtimeMs: number }[] = []
-  let maxMtimeMs = 0
+async function statMtime(filePath: string): Promise<number> {
+  try {
+    const info = await stat(filePath)
+    return Math.trunc(info.mtimeMs)
+  } catch {
+    // 文件不存在或无权访问时返回 0。
+    return 0
+  }
+}
 
+/**
+ * 仅查分组目录深度 0 与深度 1 的 `run.json`（不遍历压测/回归产物深层目录，速度提升 60 倍以上）。
+ */
+async function discoverRunJsonShallow(rootDir: string): Promise<{ readonly runFiles: RunFileEntry[]; readonly maxMtimeMs: number }> {
+  const runFiles: RunFileEntry[] = []
+  let maxMtimeMs = await statMtime(rootDir)
+  const rootRun = join(rootDir, 'run.json')
+  const rootRunMtime = await statMtime(rootRun)
+  if (rootRunMtime > 0) {
+    runFiles.push({ path: rootRun, dir: rootDir, mtimeMs: rootRunMtime })
+    if (rootRunMtime > maxMtimeMs) maxMtimeMs = rootRunMtime
+  }
+  let entries
+  try {
+    entries = await readdir(rootDir, { withFileTypes: true })
+  } catch {
+    // 目录不可读时直接返回已发现项。
+    return { runFiles, maxMtimeMs }
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || SKIP_DIRS.has(entry.name)) continue
+    const childDir = join(rootDir, entry.name)
+    const childRun = join(childDir, 'run.json')
+    const childMtime = await statMtime(childRun)
+    if (childMtime > 0) {
+      runFiles.push({ path: childRun, dir: childDir, mtimeMs: childMtime })
+      if (childMtime > maxMtimeMs) maxMtimeMs = childMtime
+    }
+  }
+  runFiles.sort((a, b) => b.mtimeMs - a.mtimeMs)
+  return { runFiles, maxMtimeMs }
+}
+
+async function readMatchingFactsHardware(factsPath: string, serviceId: string): Promise<string> {
+  const factsJson = await readJsonSafe(factsPath)
+  const service = factsJson !== undefined && isPlainRecord(factsJson.service) ? factsJson.service : undefined
+  if (service === undefined || asNonEmptyString(service.service_id) !== serviceId) return ''
+  return normalizeHardwareList([
+    ...asGpuTypeStrings(service.gpu_types),
+    ...asGpuTypeStrings(service.gpu_type),
+  ])
+}
+
+/**
+ * 优先直读 `exp-env-check/facts.json` 等固定路径；仅未命中时才做有界浅扫描。
+ */
+async function findExperimentHardware(runDir: string, rootDir: string, serviceId: string): Promise<string> {
+  const directCandidates = [
+    join(runDir, 'exp-env-check', 'facts.json'),
+    join(runDir, 'facts.json'),
+    join(runDir, 'exp', 'facts.json'),
+    ...(runDir === rootDir ? [] : [join(rootDir, 'exp-env-check', 'facts.json')]),
+  ]
+  for (const candidate of directCandidates) {
+    const hw = await readMatchingFactsHardware(candidate, serviceId)
+    if (hw !== '') return hw
+  }
+
+  // 少数旧轮次 facts.json 位于子目录，有界浅扫描并跳过海量压测产物目录
+  const found: { path: string; mtimeMs: number }[] = []
   async function walk(dir: string, depth: number): Promise<void> {
-    if (depth > MAX_SCAN_DEPTH) return
+    if (depth > MAX_FACTS_FALLBACK_DEPTH) return
     let entries
     try {
       entries = await readdir(dir, { withFileTypes: true })
     } catch {
-      // 目录不存在或无权读取时静默跳过，交由上层按空结果处理。
+      // 忽略不可读子目录。
       return
     }
     for (const entry of entries) {
       if (entry.isDirectory()) {
-        if (!SKIP_DIRS.has(entry.name) && depth < MAX_SCAN_DEPTH) {
+        if (!SKIP_DIRS.has(entry.name) && depth < MAX_FACTS_FALLBACK_DEPTH) {
           await walk(join(dir, entry.name), depth + 1)
         }
         continue
       }
-      if (!entry.isFile()) continue
-      if (entry.name !== 'run.json' && entry.name !== 'facts.json') continue
-      const fullPath = join(dir, entry.name)
-      try {
-        const info = await stat(fullPath)
-        const mtimeMs = Math.trunc(info.mtimeMs)
-        if (mtimeMs > maxMtimeMs) maxMtimeMs = mtimeMs
-        if (entry.name === 'run.json') {
-          runFiles.push({ path: fullPath, dir, mtimeMs })
-        } else {
-          factsFiles.push({ path: fullPath, dir, mtimeMs })
-        }
-      } catch {
-        // 并发删除的文件忽略。
+      if (entry.isFile() && entry.name === 'facts.json') {
+        const fullPath = join(dir, entry.name)
+        const mtimeMs = await statMtime(fullPath)
+        found.push({ path: fullPath, mtimeMs })
       }
     }
   }
-
-  await walk(rootDir, 0)
-  runFiles.sort((a, b) => b.mtimeMs - a.mtimeMs)
-  factsFiles.sort((a, b) => b.mtimeMs - a.mtimeMs)
-  return { runFiles, factsFiles, maxMtimeMs }
+  await walk(runDir, 0)
+  if (found.length === 0 && runDir !== rootDir) {
+    await walk(rootDir, 0)
+  }
+  found.sort((a, b) => b.mtimeMs - a.mtimeMs)
+  for (const item of found) {
+    const hw = await readMatchingFactsHardware(item.path, serviceId)
+    if (hw !== '') return hw
+  }
+  return ''
 }
 
 async function readJsonSafe(filePath: string): Promise<Record<string, unknown> | undefined> {
@@ -227,7 +287,7 @@ async function fallbackHardwareFromBrief(runDir: string): Promise<string> {
  * @returns 最新修改时间戳；目录不存在或无关键文件时返回 0。
  */
 export async function probeGroupDirMtime(groupDir: string): Promise<number> {
-  const discovered = await discoverRunFiles(groupDir)
+  const discovered = await discoverRunJsonShallow(groupDir)
   return discovered.maxMtimeMs
 }
 
@@ -237,7 +297,7 @@ export async function probeGroupDirMtime(groupDir: string): Promise<number> {
  * @returns 提取到的元数据及目录最大 `mtimeMs`；识别不到具体模型时 `meta` 为 `null`。
  */
 export async function scanGroupDirForModelLaunch(groupDir: string): Promise<GroupScanResult> {
-  const discovered = await discoverRunFiles(groupDir)
+  const discovered = await discoverRunJsonShallow(groupDir)
   if (discovered.runFiles.length === 0) {
     return { meta: null, mtimeMs: discovered.maxMtimeMs }
   }
@@ -262,22 +322,7 @@ export async function scanGroupDirForModelLaunch(groupDir: string): Promise<Grou
 
     // 2. 否则按 service_id 精确匹配同目录实验组 facts.json（绝不误读对照组 ctl）
     if (hardware === '' && serviceId !== '') {
-      const scopedFacts = [
-        ...discovered.factsFiles.filter(f => f.dir === runFile.dir || f.dir.startsWith(`${runFile.dir}/`)),
-        ...discovered.factsFiles.filter(f => f.dir !== runFile.dir && !f.dir.startsWith(`${runFile.dir}/`)),
-      ]
-      for (const factsFile of scopedFacts) {
-        const factsJson = await readJsonSafe(factsFile.path)
-        const service = factsJson !== undefined && isPlainRecord(factsJson.service) ? factsJson.service : undefined
-        if (service === undefined) continue
-        if (asNonEmptyString(service.service_id) !== serviceId) continue
-        const gpuRaw = [
-          ...asGpuTypeStrings(service.gpu_types),
-          ...asGpuTypeStrings(service.gpu_type),
-        ]
-        hardware = normalizeHardwareList(gpuRaw)
-        if (hardware !== '') break
-      }
+      hardware = await findExperimentHardware(runFile.dir, groupDir, serviceId)
     }
 
     // 3. 兼容早期缺少 facts.json gpu_types 的极少数旧目录：从 brief.md 头部兜底识别

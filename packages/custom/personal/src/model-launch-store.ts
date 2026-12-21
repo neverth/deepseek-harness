@@ -24,6 +24,8 @@ import type { PersonalModelLaunchMeta } from './shared.ts'
 
 const TEMP_ROOT = '.tmp'
 const SCAN_CONCURRENCY = 8
+/** 全量元数据快照的 SWR 刷新间隔（ms）：命中时 0ms 直接返回内存快照，过期后后台静默刷新。 */
+const SNAPSHOT_TTL_MS = 15_000
 
 const manualSetSchema = z.object({
   kind: z.literal('set'),
@@ -100,6 +102,9 @@ async function resolveGroupTempDir(
 export class ModelLaunchViewStore {
   private pending: Promise<Domain<typeof personalModelLaunchDomain>> | undefined
   private readonly autoCache = new Map<string, AutoCacheEntry>()
+  private snapshot: Record<string, PersonalModelLaunchMeta> | undefined
+  private snapshotAt = 0
+  private refreshInFlight: Promise<Record<string, PersonalModelLaunchMeta>> | undefined
 
   constructor(private readonly ctx: Context) {
     this.ctx.effect(() => () => {
@@ -107,13 +112,41 @@ export class ModelLaunchViewStore {
       if (pending === undefined) return
       return pending.then(domain => domain.close())
     }, 'personal.modelLaunchStoreClose')
+    // 启动时后台预热一次快照，确保用户首次打开视图直接命中内存缓存。
+    void this.refreshSnapshot().catch(() => {
+      // 启动早期工作区尚未就绪时静默忽略，首次请求时会再刷新。
+    })
   }
 
   /**
    * 汇总所有识别到模型的分组元数据（`manual` 覆盖优先，其余按 `.tmp/<dirName>` 增量自动识别）。
+   * 采用 SWR 策略：已有快照时立即返回（<1ms），过期或有新分组时在后台单飞刷新，绝不阻塞页面切换。
    * @returns 以 `groupId` 为键的元数据映射；识别不到或显式隐藏的分组不包含在内。
    */
   async listGroupMetadata(): Promise<Record<string, PersonalModelLaunchMeta>> {
+    if (this.snapshot !== undefined) {
+      if (Date.now() - this.snapshotAt > SNAPSHOT_TTL_MS) {
+        void this.refreshSnapshot()
+      }
+      return this.snapshot
+    }
+    return this.refreshSnapshot()
+  }
+
+  private refreshSnapshot(): Promise<Record<string, PersonalModelLaunchMeta>> {
+    if (this.refreshInFlight !== undefined) return this.refreshInFlight
+    const task = this.computeGroupMetadata().then((computed) => {
+      this.snapshot = computed
+      this.snapshotAt = Date.now()
+      return computed
+    }).finally(() => {
+      this.refreshInFlight = undefined
+    })
+    this.refreshInFlight = task
+    return task
+  }
+
+  private async computeGroupMetadata(): Promise<Record<string, PersonalModelLaunchMeta>> {
     const domain = await this.domain()
     const overrides = domain.global.get().overrides
     const groups = this.ctx.agentGroups.list()
@@ -195,6 +228,12 @@ export class ModelLaunchViewStore {
     const domain = await this.domain()
     const current = domain.global.get().overrides
     await domain.global.set({ overrides: { ...current, [groupId]: entry } })
+    if (this.snapshot !== undefined) {
+      this.snapshot = {
+        ...this.snapshot,
+        [groupId]: { model, version, hardware, source: 'manual' },
+      }
+    }
   }
 
   /**
@@ -205,6 +244,11 @@ export class ModelLaunchViewStore {
     const domain = await this.domain()
     const current = domain.global.get().overrides
     await domain.global.set({ overrides: { ...current, [groupId]: { kind: 'hide' } } })
+    if (this.snapshot !== undefined) {
+      const next = { ...this.snapshot }
+      delete next[groupId]
+      this.snapshot = next
+    }
   }
 
   /**
@@ -217,6 +261,8 @@ export class ModelLaunchViewStore {
     delete current[groupId]
     this.autoCache.delete(groupId)
     await domain.global.set({ overrides: current })
+    this.snapshot = undefined
+    this.snapshotAt = 0
   }
 
   private domain(): Promise<Domain<typeof personalModelLaunchDomain>> {
