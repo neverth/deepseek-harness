@@ -11,7 +11,11 @@
     "src/view-store.ts",
     "src/model-launch-scanner.ts",
     "src/model-launch-store.ts",
-    "src/actor-avatars.ts"
+    "src/actor-avatars.ts",
+    "src/project-bindings.ts",
+    "src/project-context.ts",
+    "src/project-supervisor.ts",
+    "src/project-router.ts"
   ],
   "references": [
     { "path": "../../../vendor/cordis" },
@@ -19,8 +23,13 @@
     { "path": "../../util/values" },
     { "path": "../../storage/storage-domain" },
     { "path": "../../host/webserver" },
+    { "path": "../../llm/llm" },
+    { "path": "../../core/agent" },
     { "path": "../../core/session" },
+    { "path": "../../core/system-prompt" },
+    { "path": "../../session-query/session-query" },
     { "path": "../../session/session-title" },
+    { "path": "../../interaction/user-questions" },
     { "path": "../../workspace/agent-groups" },
     { "path": "../../workspace/workspace" },
     { "path": "../../api/session-controller/tsconfig.host.json" }

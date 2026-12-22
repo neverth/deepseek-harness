@@ -1,5 +1,5 @@
 /**
- * 个人外挂插件的共享路由常量与侧边栏视图备份类型。
+ * 个人外挂插件的共享路由常量、项目协同极简类型与侧边栏视图备份类型。
  * @module @deepseek-ai/dsh-personal/shared
  */
 
@@ -14,6 +14,41 @@ export const PERSONAL_MODEL_LAUNCH_VIEW_PATH = '/api/personal/model-launch-view'
 
 /** 同源代理/缓存飞书用户头像 PNG 的 Host 前缀路由（后接 `/<actor>`）。 */
 export const PERSONAL_ACTOR_AVATAR_PATH = '/api/personal/actor-avatar'
+
+/** 项目协同控制面（地图/原话流/派活/动态路由/巡检/提醒）Host 前缀路由。 */
+export const PERSONAL_PROJECT_BASE_PATH = '/api/personal/project'
+
+/** 归一化后的模型上线项目三元组标识。 */
+export interface ProjectIdentity {
+  readonly model: string
+  readonly version: string
+  readonly hardware: string
+}
+
+/** 飞书会话与 DSH 分组的唯一 1 对 1 持久化映射（不再冗余保存项目归属）。 */
+export interface ChatGroupLink {
+  readonly chatId: string
+  readonly groupId: string
+  readonly chatType: 'group' | 'p2p'
+  readonly chatLabel?: string | undefined
+  readonly larkAppId?: string | undefined
+  readonly botmuxSessionId?: string | undefined
+  readonly updatedAt: number
+}
+
+/** 精确到点提醒项（感知 3 唯一持久化提醒源，一次性触发不重炸）。 */
+export interface ProjectReminderRecord {
+  readonly id: string
+  readonly groupId: string
+  readonly chatId?: string | undefined
+  readonly title: string
+  readonly note?: string | undefined
+  readonly owner?: string | undefined
+  readonly dueAt: number
+  readonly status: 'open' | 'done'
+  readonly notifiedAt?: number | undefined
+  readonly createdAt: number
+}
 
 /** 单个自定义分组在「模型上线」视图下的归属元数据。 */
 export interface PersonalModelLaunchMeta {

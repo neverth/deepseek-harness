@@ -13,11 +13,18 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type {} from '@deepseek-ai/dsh-agent-groups'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
+import type {} from '@deepseek-ai/dsh-session-query'
 import type {} from '@deepseek-ai/dsh-session-title'
+import type {} from '@deepseek-ai/dsh-system-prompt'
+import type {} from '@deepseek-ai/dsh-user-questions'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {} from '@deepseek-ai/dsh-workspace'
 import { ActorAvatarCache, sanitizeActorId } from './actor-avatars.ts'
 import { ModelLaunchViewStore } from './model-launch-store.ts'
+import { ProjectBindingsStore } from './project-bindings.ts'
+import { ProjectContextService } from './project-context.ts'
+import { ensureGroupSession, registerProjectRoutes } from './project-router.ts'
+import { ProjectSupervisor } from './project-supervisor.ts'
 import {
   PERSONAL_ACTOR_AVATAR_PATH,
   PERSONAL_MODEL_LAUNCH_VIEW_PATH,
@@ -37,12 +44,51 @@ export {
   scanGroupDirForModelLaunch,
 } from './model-launch-scanner.ts'
 export { ModelLaunchViewStore, personalModelLaunchDomain } from './model-launch-store.ts'
+export {
+  buildProjectKey,
+  formatProjectLabel,
+  normalizeProjectIdentity,
+  parseCustomGroupNumber,
+  personalProjectBindingsDomain,
+  ProjectBindingsStore,
+  stripBotmuxSessionPrefix,
+} from './project-bindings.ts'
+export {
+  buildSessionWebUrl,
+  DEFAULT_HUMAN_MESSAGE_LIMIT,
+  detectFeishuMentionsBot,
+  MAX_ASSISTANT_EXCERPT_CHARS,
+  MAX_HUMAN_MESSAGE_LIMIT,
+  MAX_SINGLE_MESSAGE_CHARS,
+  mergeAndDedupeHumanMessages,
+  parseDshUserMessageText,
+  PROJECT_CONTEXT_NAME,
+  ProjectContextService,
+  renderScopeContextMarkdown,
+} from './project-context.ts'
+export {
+  createUniqueCustomGroup,
+  ensureGroupSession,
+  ensureLatestUnarchivedSessionInGroup,
+  parseSelectorQuery,
+  registerProjectRoutes,
+} from './project-router.ts'
+export { ProjectSupervisor } from './project-supervisor.ts'
 export { WorkspaceViewStore, workspaceViewDomain } from './view-store.ts'
 
 /** Cordis 插件名称。 */
 export const name = 'personal'
-/** 依赖 webServer、sessionController、storageDomain、agentGroups 与 workspaceRegistry。 */
-export const inject = ['webServer', 'sessionController', 'storageDomain', 'agentGroups', 'workspaceRegistry']
+/** 依赖核心 Host 服务（userQuestions 在路由层通过 ctx.get 按需读取，避免阻塞启动）。 */
+export const inject = [
+  'webServer',
+  'sessionController',
+  'storageDomain',
+  'agentGroups',
+  'workspaceRegistry',
+  'systemPrompt',
+  'sessions',
+  'sessionQuery',
+]
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024
 
@@ -92,6 +138,24 @@ export function apply(ctx: Context): void {
   const viewStore = new WorkspaceViewStore(ctx)
   const modelLaunchStore = new ModelLaunchViewStore(ctx)
   const avatarCache = new ActorAvatarCache()
+  const bindingsStore = new ProjectBindingsStore(ctx, modelLaunchStore)
+  const contextService = new ProjectContextService(ctx, modelLaunchStore, bindingsStore, avatarCache)
+  contextService.registerPromptInjection()
+  contextService.registerBlockingQuestionInterceptor()
+  const supervisor = new ProjectSupervisor(
+    ctx,
+    modelLaunchStore,
+    bindingsStore,
+    contextService,
+    (groupId, chat) => ensureGroupSession(ctx, bindingsStore, groupId, chat),
+  )
+  registerProjectRoutes(ctx, {
+    modelLaunchStore,
+    bindingsStore,
+    contextService,
+    supervisor,
+    avatarCache,
+  })
 
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
@@ -187,7 +251,7 @@ export function apply(ctx: Context): void {
         try {
           const groups = await modelLaunchStore.listGroupMetadata()
           const actorsList = collectQueryActors(
-            String(req.url ?? ''),
+            req.url ?? '',
             ctx.agentGroups.list().map(g => g.creator),
           )
           const actors = await avatarCache.getProfiles(actorsList)
@@ -248,7 +312,7 @@ export function apply(ctx: Context): void {
         }
         const groups = await modelLaunchStore.listGroupMetadata()
         const actorsList = collectQueryActors(
-          String(req.url ?? ''),
+          req.url ?? '',
           ctx.agentGroups.list().map(g => g.creator),
         )
         const actors = await avatarCache.getProfiles(actorsList)
@@ -270,7 +334,7 @@ export function apply(ctx: Context): void {
         res.end()
         return
       }
-      const pathname = new URL(String(req.url ?? ''), 'http://localhost').pathname
+      const pathname = new URL(req.url ?? '', 'http://localhost').pathname
       const prefix = `${PERSONAL_ACTOR_AVATAR_PATH}/`
       if (!pathname.startsWith(prefix)) {
         res.statusCode = 404

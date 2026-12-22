@@ -245,8 +245,10 @@ export class ModelLaunchViewStore {
     const current = domain.global.get().overrides
     await domain.global.set({ overrides: { ...current, [groupId]: { kind: 'hide' } } })
     if (this.snapshot !== undefined) {
-      const next = { ...this.snapshot }
-      delete next[groupId]
+      const next: Record<string, PersonalModelLaunchMeta> = {}
+      for (const [k, v] of Object.entries(this.snapshot)) {
+        if (k !== groupId) next[k] = v
+      }
       this.snapshot = next
     }
   }
@@ -257,8 +259,10 @@ export class ModelLaunchViewStore {
    */
   async clearOverride(groupId: string): Promise<void> {
     const domain = await this.domain()
-    const current = { ...domain.global.get().overrides }
-    delete current[groupId]
+    const current: Record<string, OverrideEntry> = {}
+    for (const [k, v] of Object.entries(domain.global.get().overrides)) {
+      if (k !== groupId) current[k] = v
+    }
     this.autoCache.delete(groupId)
     await domain.global.set({ overrides: current })
     this.snapshot = undefined

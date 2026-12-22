@@ -1,0 +1,13 @@
+{
+  "name": "@deepseek-ai/dsh-custom-botmux-proxy",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Stateless thin proxy piping Botmux stdio JSON-RPC to dsh-web dynamic project routing",
+  "bin": {
+    "dsh-web-proxy": "./bin/dsh-web-proxy.mjs"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  }
+}

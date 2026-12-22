@@ -84,7 +84,7 @@ async function fetchFromLarkCli(actor: string): Promise<{ readonly name?: string
     return null
   }
   if (!isPlainRecord(parsed) || parsed.ok !== true || !isPlainRecord(parsed.data)) return null
-  const users = Array.isArray(parsed.data.users) ? parsed.data.users : []
+  const users: readonly unknown[] = Array.isArray(parsed.data.users) ? parsed.data.users : []
   const first = users[0]
   if (!isPlainRecord(first)) return null
 
@@ -142,6 +142,36 @@ export class ActorAvatarCache {
    * @param rawActors - 需要查询的邮箱前缀列表。
    * @returns 当前可用的用户资料映射（相对路由，兼容反代前缀）。
    */
+  /**
+   * 将邮箱、邮箱前缀或中文显示名规范化为合法的 actorId（邮箱前缀）。
+   * 若传入中文名（如「李洋」），优先在已缓存资料表中反查对应的邮箱前缀，避免侧边栏头像降级。
+   */
+  async resolveActorId(raw: string | undefined): Promise<string | undefined> {
+    if (raw === undefined) return undefined
+    const trimmed = raw.trim()
+    if (trimmed === '') return undefined
+    // 处理形如 `李洋(liyang.112/ou_xxx)` 或 `liyang.112@bytedance.com`
+    const parenMatch = /\(([a-zA-Z0-9._-]+)(?:\/|@|\))/u.exec(trimmed)
+    if (parenMatch?.[1] !== undefined) {
+      const fromParen = sanitizeActorId(parenMatch[1])
+      if (fromParen !== undefined) return fromParen
+    }
+    const atIdx = trimmed.indexOf('@')
+    const prefixCandidate = atIdx > 0 ? trimmed.slice(0, atIdx) : trimmed
+    const direct = sanitizeActorId(prefixCandidate)
+    if (direct !== undefined) return direct
+
+    // 中文名或展示名：从本地缓存资料表按 name 精确反查邮箱前缀
+    await this.ensureLoaded()
+    const lower = trimmed.toLowerCase()
+    for (const [actor, record] of Object.entries(this.profiles)) {
+      if (record.name !== undefined && record.name.trim().toLowerCase() === lower) {
+        return actor
+      }
+    }
+    return undefined
+  }
+
   async getProfiles(rawActors: readonly string[]): Promise<Record<string, PersonalActorProfile>> {
     await this.ensureLoaded()
     const out: Record<string, PersonalActorProfile> = {}
