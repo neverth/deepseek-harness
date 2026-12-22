@@ -682,6 +682,32 @@ describe('ProjectContextService: dual-pool 40 msgs, peer AI excerpts, refreshCon
     const registeredCtx = host.promptContexts.find(c => c.name === PROJECT_CONTEXT_NAME)
     expect(registeredCtx?.text({ agent: { session: sessionStub } })).toBe(staticText)
 
+    // 非项目助理的普通业务分组与未分组会话：保持 DSH 原有逻辑，零注入（runtime-context 为空，pre-step 0 追加）
+    const workAssembly = { contexts: [{ name: PROJECT_CONTEXT_NAME, text: '', interpolate: true }] }
+    const workSessionStub = { id: 's-work', header: { origin: 'user' }, surface: { nodes: [] } }
+    await assembleHandler?.(
+      workAssembly,
+      { agent: { session: workSessionStub }, signal: new AbortController().signal },
+      async () => workAssembly,
+    )
+    expect(workAssembly.contexts[0]?.text).toBe('')
+    expect(registeredCtx?.text({ agent: { session: workSessionStub } })).toBe('')
+
+    const preStepHandler = host.eventHandlers.get('agent/pre-step')?.[0]
+    const workDecision = await preStepHandler?.(
+      { agent: { session: workSessionStub }, step: 1, signal: new AbortController().signal },
+      async () => ({ kind: 'enter', messages: [] }),
+    ) as { kind: string; messages: unknown[] }
+    expect(workDecision.messages).toHaveLength(0)
+
+    const ungroupedStub = { id: 's-ungrouped', header: { origin: 'user' }, surface: { nodes: [] } }
+    expect(await contextSvc.buildStaticCoordinateContext('s-ungrouped')).toBe('')
+    const ungroupedDecision = await preStepHandler?.(
+      { agent: { session: ungroupedStub }, step: 1, signal: new AbortController().signal },
+      async () => ({ kind: 'enter', messages: [] }),
+    ) as { kind: string; messages: unknown[] }
+    expect(ungroupedDecision.messages).toHaveLength(0)
+
     // 全量渲染（供 GET /map?format=markdown）仍输出完整客观事实 + 摘录 ≤160 字
     const fullMarkdown = await contextSvc.buildPromptContextForSession('s-chat')
     expect(fullMarkdown).toContain('msrv-test-99')
@@ -947,9 +973,11 @@ describe('ProjectContextService: dual-pool 40 msgs, peer AI excerpts, refreshCon
 
     const workSnap = await contextSvc.buildScopeSnapshot({ sessionId: 's-work' })
     expect(workSnap?.chat?.chatId).toBe('oc_new')
-    const workStatic = await contextSvc.buildStaticCoordinateContext('s-work')
-    expect(workStatic).toContain('oc_new')
-    expect(workStatic).not.toContain('oc_old')
+    // 业务工作会话本身不做自动注入，保持原样；但助理会话与后端快照均对齐最新活跃群
+    expect(await contextSvc.buildStaticCoordinateContext('s-work')).toBe('')
+    const newChatStatic = await contextSvc.buildStaticCoordinateContext('s-new-chat')
+    expect(newChatStatic).toContain('oc_new')
+    expect(newChatStatic).not.toContain('oc_old')
 
     // 老群主会话自身仍优先看到自己的 directChat
     const oldChatSnap = await contextSvc.buildScopeSnapshot({ sessionId: 's-old-chat' })

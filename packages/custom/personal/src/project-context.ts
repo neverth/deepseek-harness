@@ -900,13 +900,15 @@ export class ProjectContextService {
     this.ctx.on('system-prompt/assemble', async (_a, context, next) => {
       const s = context.agent?.session
       let text = ''
-      if (s && s.header.origin !== 'subagent') {
+      if (s && s.header.origin !== 'subagent' && await this.isAssistantGroupSession(s.id)) {
         text = await Promise.race([
           this.buildStaticCoordinateContext(s.id).catch(() => ''),
           new Promise<string>((resolve) => {
             setTimeout(() => { resolve('') }, INJECT_TIMEOUT_MS)
           }),
         ])
+      }
+      if (s) {
         this.lastInjectedText.delete(s.id)
         if (text) {
           if (this.lastInjectedText.size >= MAX_CACHE) {
@@ -929,7 +931,9 @@ export class ProjectContextService {
       const decision = await next()
       if (decision.kind === 'reject' || signal.aborted) return decision
       const session = agent.session
-      if (session.header.origin === 'subagent') return decision
+      if (session.header.origin === 'subagent' || !(await this.isAssistantGroupSession(session.id))) {
+        return decision
+      }
       const contextMsg = await Promise.race([
         this.buildPreStepDeltaMessage(session, step, signal).catch(() => undefined),
         new Promise<undefined>((resolve) => {
@@ -944,11 +948,18 @@ export class ProjectContextService {
     }, { prepend: true })
   }
 
+  /** 仅项目助理相关分组（登记在 `chats` 表中的飞书群/私聊分组）才自动注入项目上下文，其他业务/普通会话保持 DSH 原样。 */
+  private async isAssistantGroupSession(sessionId: string): Promise<boolean> {
+    const group = this.ctx.agentGroups.groupOf(brandString<SessionId>(sessionId))
+    if (!group) return false
+    return this.bindingsStore.isChatGroup(group.id)
+  }
+
   /** 构建 `runtime-context` 准静态坐标（~250–350B，不含动态消息与时间）。 */
   async buildStaticCoordinateContext(sessionId: string): Promise<string> {
     const sid = brandString<SessionId>(sessionId)
     const group = this.ctx.agentGroups.groupOf(sid)
-    if (!group) return renderStaticCoordinateContext({ sessionId })
+    if (!group || !(await this.bindingsStore.isChatGroup(group.id))) return ''
 
     const [metaMap, chats] = await Promise.all([
       this.modelLaunchStore.listGroupMetadata(),
