@@ -1,7 +1,9 @@
 /**
  * 项目实时上下文共享服务：3 个不可替代的宿主硬原语。
  *
- * 1. 纯客观事实 System Prompt 注入（唯一真相源 `modelLaunchStore` + 40 条双池原话流 + 同行 AI 结论 ≤160 字 + `lastInjectedText` 抗清空）；
+ * 1. 动静分离上下文注入：
+ *    - `runtime-context`（`personal:project-context`）仅输出 ~250–350B 准静态坐标，未换绑时内容永不变动，保住 KV-Cache；
+ *    - 动态分组状态、同行 AI 结论与外部人类原话迁至 `agent/pre-step`（纯增量 append-only、步数门控、压缩自愈、排除自回声）；
  * 2. 同行会话干净摘要 `readSessionDigest`（剥离冗长工具日志，仅留问答与工具名）；
  * 3. 前台阻塞 `ask_user_question` 协作式竞速拦截（飞书胜出时立刻 `uiAbort.abort()` 同步清网页卡片与黄点）。
  */
@@ -11,11 +13,16 @@ import { access, readdir, readFile, stat } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { promisify } from 'node:util'
 import type { Context } from '@deepseek-ai/cordis'
-import type {} from '@deepseek-ai/dsh-agent'
+import type { PreStepDecision } from '@deepseek-ai/dsh-agent'
 import type { AgentGroupRecord } from '@deepseek-ai/dsh-agent-groups'
 import type { SessionSummary } from '@deepseek-ai/dsh-api-session-controller'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
+import {
+  boundContextSummary,
+  createUserMessage,
+  type ContextFormed,
+} from '@deepseek-ai/dsh-llm'
+import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-query'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {
@@ -35,17 +42,28 @@ import {
 } from './project-bindings.ts'
 import type { ChatGroupLink, ProjectIdentity } from './shared.ts'
 
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    /** Project coordination baseline & delta context attribution.
+     * @persistenceAttribution
+     */
+    'project-context': { kind: 'project-context' } & ContextFormed
+  }
+}
+
 const execFileAsync = promisify(execFile)
 
 export const PROJECT_CONTEXT_NAME = 'personal:project-context'
 export const DEFAULT_HUMAN_MESSAGE_LIMIT = 40
 export const MAX_HUMAN_MESSAGE_LIMIT = 200
-export const MAX_SINGLE_MESSAGE_CHARS = 600
+export const MAX_SINGLE_MESSAGE_CHARS = 300
 export const MAX_ASSISTANT_EXCERPT_CHARS = 160
 
 const CHAT_SWR_MS = 6_000
 const INJECT_TIMEOUT_MS = 3_500
 const MAX_CACHE = 256
+const MAX_SEEN_MSG_KEYS = 500
+const CONTENT_DEDUPE_WINDOW_MS = 90_000
 
 const INTERNAL_RE = /^\[系统感知[:：\]]/u
 const LARK_META_RE = /\n*\[飞书元信息:\s*([^\]]+)\]\s*$/u
@@ -210,6 +228,15 @@ interface SessionFactsOut {
   readonly excerpt?: AssistantExcerpt
 }
 
+interface DeliveredContextWatermark {
+  scopeKey: string
+  baselineSeq?: number | undefined
+  pendingBaselineMsgId?: string | undefined
+  readonly seenMsgKeys: Set<string>
+  groupLines: Map<string, string>
+  activeProjectsDigest?: string | undefined
+}
+
 function isRec(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
@@ -257,6 +284,20 @@ function parseTimeMs(raw: unknown): number {
     if (Number.isFinite(parsed)) return parsed
   }
   return 0
+}
+
+function msgDedupeKey(m: HumanMessageEntry): string {
+  return m.feishuMessageId ? `om:${m.feishuMessageId}` : m.id
+}
+
+function pickMostRecentChat(chats: readonly (ChatGroupLink | undefined)[]): ChatGroupLink | undefined {
+  let best: ChatGroupLink | undefined
+  for (const chat of chats) {
+    if (chat !== undefined && (best === undefined || chat.updatedAt > best.updatedAt)) {
+      best = chat
+    }
+  }
+  return best
 }
 
 /** 清洗 DSH 用户原话：排除 `[系统感知...]`，剥离 `[飞书元信息: ...]` 并提取 `om_xxx` 与发信人。 */
@@ -331,7 +372,12 @@ export function detectFeishuMentionsBot(
   })
 }
 
-/** 双池原话合并：按 `om_xxx` 去重，飞书 20 + DSH 20 弹性互补（总计 ≤ `limit`），按时间正序。 */
+/**
+ * 双池原话合并：
+ * - 先按 `om_xxx` 精确去重；
+ * - 再对无 `om_xxx` 命中的飞书/DSH 同文消息按 90 秒时间窗口去重（消除新群首条消息双份现象）；
+ * - 飞书 20 + DSH 20 弹性互补（总计 ≤ `limit`），按时间正序输出。
+ */
 export function mergeAndDedupeHumanMessages(
   dsh: readonly HumanMessageEntry[],
   feishu: readonly HumanMessageEntry[],
@@ -339,33 +385,70 @@ export function mergeAndDedupeHumanMessages(
   beforeMs?: number,
 ): readonly HumanMessageEntry[] {
   const byOm = new Map<string, HumanMessageEntry>()
-  const unique: HumanMessageEntry[] = []
+  const feishuNoOm: HumanMessageEntry[] = []
+  const dshUnique: HumanMessageEntry[] = []
+  const matchedFeishuSlots = new Set<string>()
+
   for (const m of feishu) {
     if (beforeMs !== undefined && m.timestamp >= beforeMs) continue
     if (m.feishuMessageId) byOm.set(m.feishuMessageId, m)
-    else unique.push(m)
-  }
-  for (const m of dsh) {
-    if (beforeMs !== undefined && m.timestamp >= beforeMs) continue
-    if (!m.feishuMessageId) {
-      unique.push(m)
-      continue
-    }
-    const prev = byOm.get(m.feishuMessageId)
-    if (prev) {
-      byOm.set(m.feishuMessageId, {
-        ...prev,
-        mentionsBot: true,
-        ...(m.sessionId ? { sessionId: m.sessionId } : {}),
-        ...(m.groupId ? { groupId: m.groupId } : {}),
-        ...(m.groupName ? { groupName: m.groupName } : {}),
-      })
-    } else {
-      byOm.set(m.feishuMessageId, m)
-    }
+    else feishuNoOm.push(m)
   }
 
-  const all = [...byOm.values(), ...unique]
+  const mergeMeta = (base: HumanMessageEntry, dshMsg: HumanMessageEntry): HumanMessageEntry => ({
+    ...base,
+    mentionsBot: true,
+    ...(dshMsg.sessionId ? { sessionId: dshMsg.sessionId } : {}),
+    ...(dshMsg.groupId ? { groupId: dshMsg.groupId } : {}),
+    ...(dshMsg.groupName ? { groupName: dshMsg.groupName } : {}),
+  })
+
+  for (const m of dsh) {
+    if (beforeMs !== undefined && m.timestamp >= beforeMs) continue
+    if (m.feishuMessageId) {
+      const prev = byOm.get(m.feishuMessageId)
+      if (prev) {
+        byOm.set(m.feishuMessageId, mergeMeta(prev, m))
+        matchedFeishuSlots.add(`om:${m.feishuMessageId}`)
+        continue
+      }
+    }
+
+    // 兜底：无 om_xxx 或未命中 om_xxx 时，若与任一飞书消息正文一致且时间差 ≤ 90s，合并去重
+    const normBody = m.text.trim()
+    let matchedContent = false
+    if (normBody !== '') {
+      for (const [omId, fMsg] of byOm.entries()) {
+        const slot = `om:${omId}`
+        if (matchedFeishuSlots.has(slot) || fMsg.sourceKind !== 'feishu') continue
+        if (fMsg.text.trim() === normBody && Math.abs(fMsg.timestamp - m.timestamp) <= CONTENT_DEDUPE_WINDOW_MS) {
+          byOm.set(omId, mergeMeta(fMsg, m))
+          matchedFeishuSlots.add(slot)
+          matchedContent = true
+          break
+        }
+      }
+      if (!matchedContent) {
+        for (let i = 0; i < feishuNoOm.length; i++) {
+          const slot = `noom:${String(i)}`
+          const fMsg = feishuNoOm[i]
+          if (fMsg === undefined || matchedFeishuSlots.has(slot)) continue
+          if (fMsg.text.trim() === normBody && Math.abs(fMsg.timestamp - m.timestamp) <= CONTENT_DEDUPE_WINDOW_MS) {
+            feishuNoOm[i] = mergeMeta(fMsg, m)
+            matchedFeishuSlots.add(slot)
+            matchedContent = true
+            break
+          }
+        }
+      }
+    }
+    if (matchedContent) continue
+
+    if (m.feishuMessageId) byOm.set(m.feishuMessageId, m)
+    else dshUnique.push(m)
+  }
+
+  const all = [...byOm.values(), ...feishuNoOm, ...dshUnique]
   const cap = Math.max(1, Math.min(limit, MAX_HUMAN_MESSAGE_LIMIT))
   const desc = (a: HumanMessageEntry, b: HumanMessageEntry) => b.timestamp - a.timestamp || a.id.localeCompare(b.id)
   const fp = all.filter(m => m.sourceKind === 'feishu').sort(desc)
@@ -554,7 +637,107 @@ function extractTitle(summary: SessionSummary | undefined): string | undefined {
   return isRec(title) && typeof title.title === 'string' && title.title.trim() ? title.title.trim() : undefined
 }
 
-/** 渲染纯客观实时上下文 Markdown。 */
+/** 渲染单条分组摘要块（供增量 diff 比较，严格排除当前会话自身的状态与回复摘录以防自回声）。 */
+function renderGroupBlockForDelta(
+  g: ScopeGroupEntry,
+  currentSessionId: string,
+  currentGroupId: string | undefined,
+  excerpts?: ReadonlyMap<string, AssistantExcerpt>,
+): string | undefined {
+  const isCurrentGroup = currentGroupId === g.groupId
+  const peers = g.sessions.filter(s => s.sessionId !== currentSessionId)
+  // 当前分组若仅含本会话自身且无 `.tmp` 产物，不生成自回声行
+  if (isCurrentGroup && peers.length === 0 && !g.runInfo) return undefined
+
+  const effectiveSessions = isCurrentGroup ? peers : g.sessions
+  const status: ProjectSessionStatus = effectiveSessions.some(s => s.status === 'waiting_question')
+    ? 'waiting_question'
+    : (effectiveSessions.some(s => s.status === 'running') ? 'running' : 'idle')
+  const stText = status === 'waiting_question' ? '待确认' : (status === 'running' ? '运行中' : '空闲')
+  const who = g.creatorName ?? g.creator
+  const curMark = isCurrentGroup ? '（当前）' : ''
+  const lines: string[] = [
+    `- **${g.name}**${curMark}（状态：${stText}${who ? ` · 发起人：${who}` : ''}，groupId=${g.groupId}）`,
+  ]
+  if (g.runInfo) {
+    const parts = [
+      `目录：\`${g.runInfo.tempRelDir}\``,
+      g.runInfo.serviceId ? `service_id：\`${g.runInfo.serviceId}\`` : '',
+      g.runInfo.latestStage ? `最新阶段：\`${g.runInfo.latestStage}\`` : '',
+      g.runInfo.feishuReportUrl ? `报告：[查看文档](${g.runInfo.feishuReportUrl})` : '',
+    ].filter(Boolean)
+    lines.push(`  - ${parts.join(' | ')}`)
+  } else if (g.dirName) {
+    lines.push(`  - 目录：\`.tmp/${g.dirName}\``)
+  }
+
+  const latestPeer = effectiveSessions[0]
+  if (latestPeer) {
+    const sTitle = latestPeer.title ?? '未命名会话'
+    const link = latestPeer.webUrl ? `[${sTitle}](${latestPeer.webUrl})` : sTitle
+    lines.push(`  - 最新会话：${link}（sessionId=${latestPeer.sessionId}）`)
+  }
+
+  for (const s of peers.slice(0, isCurrentGroup ? 3 : 1)) {
+    const ex = s.latestAssistantExcerpt ?? excerpts?.get(s.sessionId)
+    if (ex?.text) {
+      lines.push(`  - 同行 AI 最近结论（${s.title ?? s.sessionId}，${ex.timeText}）：${ex.text}`)
+    }
+  }
+  for (const s of effectiveSessions) {
+    for (const pq of s.pendingQuestions) {
+      const qs = pq.questions
+        .map(q => `${q.id}: ${q.question}${q.options?.length ? ` [选项: ${q.options.join(' / ')}]` : ''}`)
+        .join('；')
+      lines.push(`  - 待确认提问（sessionId=${s.sessionId}, callId=${pq.callId}, state=${pq.state}）：${qs}`)
+    }
+  }
+  return lines.join('\n')
+}
+
+function formatActiveProjectLines(projects: readonly ActiveProjectSummary[]): readonly string[] {
+  return projects.slice(0, 15).map((p) => {
+    const bind = p.boundChatId ? `已绑群(${p.boundChatLabel ?? p.boundChatId})` : '未绑群'
+    const label = `${p.project.model} / ${p.project.version} / ${p.project.hardware}`
+    return `- ${label} | \`${p.projectKey}\` | ${p.groupCount} 组 | ${bind}`
+  })
+}
+
+function formatHumanMsgLine(m: HumanMessageEntry): string {
+  const timePart = m.timeText ? `${m.timeText} ` : ''
+  return `- [${timePart}${m.source}] ${m.sender}：${m.text.replace(/\r?\n/gu, ' / ')}`
+}
+
+/** 渲染 `runtime-context` 准静态坐标（~250–350B，未换绑时内容永不变动，保住 KV-Cache）。 */
+export function renderStaticCoordinateContext(input: {
+  readonly sessionId: string
+  readonly group?: { readonly id: string; readonly name: string }
+  readonly project?: ProjectIdentity
+  readonly projectKey?: string
+  readonly chat?: ChatGroupLink
+}): string {
+  const groupPart = input.group
+    ? `分组：${input.group.name}（groupId=${input.group.id}）`
+    : '分组：未归属自定义分组'
+  const lines: string[] = [
+    `- 当前坐标：sessionId=${input.sessionId} | ${groupPart}`,
+    input.project && input.projectKey
+      ? `- 模型上线项目：${formatProjectLabel(input.project)}（projectKey=${input.projectKey}）`
+      : '- 模型上线项目：当前分组未关联模型上线项目',
+  ]
+  if (input.chat) {
+    const c = input.chat
+    const kind = c.chatType === 'p2p' ? '关联飞书私聊' : '关联飞书群'
+    const label = c.chatLabel ? `${c.chatLabel}（chatId=${c.chatId}）` : `chatId=${c.chatId}`
+    const bot = c.larkAppId ? ` | bot=${c.larkAppId}` : ''
+    const bmx = c.botmuxSessionId ? ` | botmux_sid=${c.botmuxSessionId}` : ''
+    lines.push(`- ${kind}：${label}${bot}${bmx}`)
+  }
+  lines.push('- 同项目分组动态与跨会话人类原话由宿主按轮增量注入；查阅更早历史或派活可使用 project-assistant Skill。')
+  return lines.join('\n')
+}
+
+/** 渲染全量纯客观实时上下文 Markdown（供 `GET /map?format=markdown` 与调试使用）。 */
 export function renderScopeContextMarkdown(
   snapshot: ScopeSnapshot,
   humanMessages: readonly HumanMessageEntry[],
@@ -637,10 +820,7 @@ export function renderScopeContextMarkdown(
   if (!humanMessages.length) {
     lines.push('- 近期暂无人类原话记录。')
   } else {
-    for (const m of humanMessages) {
-      const timePart = m.timeText ? `${m.timeText} ` : ''
-      lines.push(`- [${timePart}${m.source}] ${m.sender}：${m.text.replace(/\r?\n/gu, ' / ')}`)
-    }
+    for (const m of humanMessages) lines.push(formatHumanMsgLine(m))
   }
 
   if (!snapshot.project && opts?.activeProjects) {
@@ -648,11 +828,7 @@ export function renderScopeContextMarkdown(
     if (!opts.activeProjects.length) {
       lines.push('- 暂无活跃模型上线项目。')
     } else {
-      for (const p of opts.activeProjects.slice(0, 15)) {
-        const bind = p.boundChatId ? `已绑群(${p.boundChatLabel ?? p.boundChatId})` : '未绑群'
-        const label = `${p.project.model} / ${p.project.version} / ${p.project.hardware}`
-        lines.push(`- ${label} | \`${p.projectKey}\` | ${p.groupCount} 组 | ${bind}`)
-      }
+      lines.push(...formatActiveProjectLines(opts.activeProjects))
     }
   }
   return lines.join('\n')
@@ -670,6 +846,7 @@ export class ProjectContextService {
 
   private readonly chatInFlight = new Map<string, Promise<readonly FeishuChatRawMessage[]>>()
   private readonly lastInjectedText = new Map<string, string>()
+  private readonly deliveredWatermarks = new Map<string, DeliveredContextWatermark>()
   private readonly lastAskCallId = new Map<string, string>()
   private readonly blockingQuestions = new Map<string, Map<string, LiveBlockingQuestion>>()
   private readonly openedListeners = new Set<(entry: LiveBlockingQuestion) => void>()
@@ -687,7 +864,11 @@ export class ProjectContextService {
     this.now = options?.now ?? (() => Date.now())
   }
 
-  /** 注册 `systemPrompt.context` + `system-prompt/assemble`，`lastInjectedText` 抵抗 `refreshContext()` 清空。 */
+  /**
+   * 注册动静分离注入管道：
+   * - `runtime-context`（`personal:project-context`）仅输出 ~250–350B 准静态坐标；
+   * - `agent/pre-step` 按轮纯增量（append-only）追加动态分组与外部人类原话。
+   */
   registerPromptInjection(): void {
     this.ctx.systemPrompt.context({
       name: PROJECT_CONTEXT_NAME,
@@ -701,16 +882,27 @@ export class ProjectContextService {
 
     this.ctx.on('session/disposed', (s) => {
       this.lastInjectedText.delete(s.id)
+      this.deliveredWatermarks.delete(s.id)
       this.lastAskCallId.delete(s.id)
       this.blockingQuestions.delete(s.id)
     })
+
+    // 追踪已落盘基线消息的真实 event.seq，供压缩自愈校验 surface.nodes 存活状态。
+    this.ctx.on('session/event', (session, ev) => {
+      if (ev.type !== 'user/message' || ev.data.source.kind !== 'project-context') return
+      const wm = this.deliveredWatermarks.get(session.id)
+      if (wm !== undefined && wm.pendingBaselineMsgId !== undefined && String(ev.data.id) === wm.pendingBaselineMsgId) {
+        wm.baselineSeq = Number(ev.seq)
+        wm.pendingBaselineMsgId = undefined
+      }
+    }, { global: true })
 
     this.ctx.on('system-prompt/assemble', async (_a, context, next) => {
       const s = context.agent?.session
       let text = ''
       if (s && s.header.origin !== 'subagent') {
         text = await Promise.race([
-          this.buildPromptContextForSession(s.id, context.signal).catch(() => ''),
+          this.buildStaticCoordinateContext(s.id).catch(() => ''),
           new Promise<string>((resolve) => {
             setTimeout(() => { resolve('') }, INJECT_TIMEOUT_MS)
           }),
@@ -732,6 +924,216 @@ export class ProjectContextService {
       }
       return assembly
     }, { prepend: true })
+
+    this.ctx.on('agent/pre-step', async ({ agent, step, signal }, next): Promise<PreStepDecision> => {
+      const decision = await next()
+      if (decision.kind === 'reject' || signal.aborted) return decision
+      const session = agent.session
+      if (session.header.origin === 'subagent') return decision
+      const contextMsg = await Promise.race([
+        this.buildPreStepDeltaMessage(session, step, signal).catch(() => undefined),
+        new Promise<undefined>((resolve) => {
+          setTimeout(() => { resolve(undefined) }, INJECT_TIMEOUT_MS)
+        }),
+      ])
+      if (contextMsg === undefined) return decision
+      return {
+        ...decision,
+        messages: [...decision.messages, contextMsg],
+      }
+    }, { prepend: true })
+  }
+
+  /** 构建 `runtime-context` 准静态坐标（~250–350B，不含动态消息与时间）。 */
+  async buildStaticCoordinateContext(sessionId: string): Promise<string> {
+    const sid = brandString<SessionId>(sessionId)
+    const group = this.ctx.agentGroups.groupOf(sid)
+    if (!group) return renderStaticCoordinateContext({ sessionId })
+
+    const [metaMap, chats] = await Promise.all([
+      this.modelLaunchStore.listGroupMetadata(),
+      this.bindingsStore.listChats(),
+    ])
+    const meta = metaMap[group.id]
+    const project: ProjectIdentity | undefined = meta
+      ? { model: meta.model, version: meta.version, hardware: meta.hardware }
+      : undefined
+    const projectKey = project ? buildProjectKey(project) : undefined
+    const chatByGid = new Map(chats.map(c => [c.groupId, c]))
+    let chat = chatByGid.get(group.id)
+    if (!chat && projectKey) {
+      const siblingChats = this.ctx.agentGroups.list()
+        .filter((g) => {
+          const m = metaMap[g.id]
+          return m !== undefined && buildProjectKey(m) === projectKey
+        })
+        .map(g => chatByGid.get(g.id))
+      chat = pickMostRecentChat(siblingChats)
+    }
+
+    return renderStaticCoordinateContext({
+      sessionId,
+      group: { id: group.id, name: group.name },
+      ...(project ? { project } : {}),
+      ...(projectKey ? { projectKey } : {}),
+      ...(chat ? { chat } : {}),
+    })
+  }
+
+  /** 轻量计算当前会话的 `scopeKey`（零事件/磁盘/飞书 IO），用于 `step > 1` 快速门控。 */
+  private async resolveCurrentScopeKey(sessionId: string): Promise<string> {
+    const sid = brandString<SessionId>(sessionId)
+    const group = this.ctx.agentGroups.groupOf(sid)
+    if (!group) return `session:${sessionId}`
+    const meta = (await this.modelLaunchStore.listGroupMetadata())[group.id]
+    if (meta) return buildProjectKey(meta)
+    const chat = await this.bindingsStore.getChatByGroupId(group.id)
+    return chat ? `chat:${chat.chatId}` : `group:${group.id}`
+  }
+
+  /** 为 `agent/pre-step` 计算基线或纯增量 `<system-reminder>` 消息（无变化时返回 undefined，0 字节追加）。 */
+  private async buildPreStepDeltaMessage(session: Session, step: number, signal?: AbortSignal) {
+    const sessionId = String(session.id)
+    let watermark = this.deliveredWatermarks.get(sessionId)
+
+    // 压缩自愈：若基线 seq 已被 compaction 移出 surface.nodes，立即重置水位重发基线
+    if (watermark?.baselineSeq !== undefined) {
+      const stillVisible = session.surface.nodes.some(n => Number(n) === watermark?.baselineSeq)
+      if (!stillVisible) {
+        this.deliveredWatermarks.delete(sessionId)
+        watermark = undefined
+      }
+    }
+
+    // 步数门控：step > 1 仅在 scopeKey 变化（如 step 1 刚完成换绑）或基线缺失时放行，其余直接 0 IO 跳过
+    const currentScopeKey = await this.resolveCurrentScopeKey(sessionId)
+    if (step > 1 && watermark !== undefined && watermark.scopeKey === currentScopeKey) {
+      return undefined
+    }
+
+    const snapshot = (await this.buildScopeSnapshot({ sessionId }, signal)) ?? {
+      scopeKey: currentScopeKey,
+      currentSessionId: sessionId,
+      groups: [],
+      generatedAt: this.now(),
+    }
+    const [{ messages: allMessages, excerpts }, activeProjects] = await Promise.all([
+      this.collectMessagesAndExcerpts(snapshot, { limit: DEFAULT_HUMAN_MESSAGE_LIMIT }),
+      snapshot.project ? Promise.resolve(undefined) : this.listActiveProjects(),
+    ])
+
+    // 彻底排除本会话自回声
+    const externalMessages = allMessages.filter(m => m.sessionId !== sessionId)
+    const currentGroupLines = new Map<string, string>()
+    for (const g of snapshot.groups) {
+      const block = renderGroupBlockForDelta(g, sessionId, snapshot.currentGroupId, excerpts)
+      if (block !== undefined) currentGroupLines.set(g.groupId, block)
+    }
+    const activeProjectLines = activeProjects !== undefined ? formatActiveProjectLines(activeProjects) : undefined
+    const activeProjectsDigest = activeProjectLines?.join('\n')
+
+    if (watermark === undefined || watermark.scopeKey !== snapshot.scopeKey) {
+      const header = snapshot.project
+        ? `# 项目实时上下文基线：${formatProjectLabel(snapshot.project)}`
+        : '# 会话实时上下文基线（未关联模型上线项目）'
+      const body: string[] = ['<system-reminder>', header]
+      if (currentGroupLines.size > 0) {
+        body.push('', snapshot.project ? '## 同项目活跃分组' : '## 同组同行会话', ...currentGroupLines.values())
+      }
+      const fc = externalMessages.filter(m => m.sourceKind === 'feishu').length
+      const dc = externalMessages.filter(m => m.sourceKind === 'dsh').length
+      body.push('', `## 最近 ${externalMessages.length} 条外部人类原话（飞书群 ${fc} 条 + DSH 会话 ${dc} 条，按时间正序）`)
+      if (externalMessages.length === 0) {
+        body.push('- 近期暂无外部人类原话记录。')
+      } else {
+        for (const m of externalMessages) body.push(formatHumanMsgLine(m))
+      }
+      if (activeProjectLines !== undefined) {
+        body.push('', '## 当前 DSH 活跃模型上线项目清单（最多 15 项）')
+        if (activeProjectLines.length === 0) body.push('- 暂无活跃模型上线项目。')
+        else body.push(...activeProjectLines)
+      }
+      body.push('</system-reminder>')
+      const text = body.join('\n')
+      const contextMsg = createUserMessage({
+        content: [{ type: 'text', text }],
+        source: { kind: 'project-context', form: 'snapshot', sections: [{ name: PROJECT_CONTEXT_NAME, text }] },
+      })
+
+      this.rememberWatermark(sessionId, {
+        scopeKey: snapshot.scopeKey,
+        pendingBaselineMsgId: String(contextMsg.id),
+        seenMsgKeys: new Set(externalMessages.map(msgDedupeKey)),
+        groupLines: currentGroupLines,
+        ...(activeProjectsDigest !== undefined ? { activeProjectsDigest } : {}),
+      })
+      return contextMsg
+    }
+
+    // 增量模式：仅推送新增外部原话、变动分组行及（未绑时）活跃项目清单变化
+    const newMessages = externalMessages.filter(m => !watermark.seenMsgKeys.has(msgDedupeKey(m)))
+    const changedGroups: string[] = []
+    for (const [gid, line] of currentGroupLines.entries()) {
+      if (watermark.groupLines.get(gid) !== line) changedGroups.push(line)
+    }
+    for (const gid of watermark.groupLines.keys()) {
+      if (!currentGroupLines.has(gid)) changedGroups.push(`- 分组（groupId=${gid}）已移除或不再属于当前作用域`)
+    }
+    const projectsChanged = activeProjectsDigest !== undefined
+      && activeProjectsDigest !== watermark.activeProjectsDigest
+
+    if (newMessages.length === 0 && changedGroups.length === 0 && !projectsChanged) {
+      return undefined
+    }
+
+    const body: string[] = ['<system-reminder>', '# 项目实时上下文增量']
+    if (changedGroups.length > 0) {
+      body.push('', '## 分组动态变化', ...changedGroups)
+    }
+    if (newMessages.length > 0) {
+      body.push('', `## 新增 ${newMessages.length} 条外部人类原话（按时间正序）`)
+      for (const m of newMessages) body.push(formatHumanMsgLine(m))
+    }
+    if (projectsChanged && activeProjectLines !== undefined) {
+      body.push('', '## 活跃模型上线项目清单更新')
+      if (activeProjectLines.length === 0) body.push('- 暂无活跃模型上线项目。')
+      else body.push(...activeProjectLines)
+    }
+    body.push('</system-reminder>')
+
+    for (const m of newMessages) {
+      watermark.seenMsgKeys.add(msgDedupeKey(m))
+      if (watermark.seenMsgKeys.size > MAX_SEEN_MSG_KEYS) {
+        const oldest = watermark.seenMsgKeys.values().next().value
+        if (oldest !== undefined) watermark.seenMsgKeys.delete(oldest)
+      }
+    }
+    watermark.groupLines = currentGroupLines
+    watermark.activeProjectsDigest = activeProjectsDigest
+
+    const text = body.join('\n')
+    const summaryParts = [
+      changedGroups.length > 0 ? `${changedGroups.length} 组动态` : '',
+      newMessages.length > 0 ? `${newMessages.length} 条外部原话` : '',
+      projectsChanged ? '项目清单更新' : '',
+    ].filter(Boolean)
+    return createUserMessage({
+      content: [{ type: 'text', text }],
+      source: {
+        kind: 'project-context',
+        form: 'notice',
+        summary: boundContextSummary(`项目上下文增量：${summaryParts.join('，')}`),
+      },
+    })
+  }
+
+  private rememberWatermark(sessionId: string, wm: DeliveredContextWatermark): void {
+    this.deliveredWatermarks.delete(sessionId)
+    if (this.deliveredWatermarks.size >= MAX_CACHE) {
+      const oldest = this.deliveredWatermarks.keys().next().value
+      if (oldest !== undefined) this.deliveredWatermarks.delete(oldest)
+    }
+    this.deliveredWatermarks.set(sessionId, wm)
   }
 
   onBlockingQuestionOpened(listener: (entry: LiveBlockingQuestion) => void): () => void {
@@ -933,8 +1335,9 @@ export class ProjectContextService {
       project: ProjectIdentity
       projectLabel: string
       groupCount: number
-      boundChatId?: string
-      boundChatLabel?: string
+      boundChatId?: string | undefined
+      boundChatLabel?: string | undefined
+      boundChatUpdatedAt?: number | undefined
     }>()
     for (const [gid, meta] of Object.entries(metaMap)) {
       if (!activeIds.has(gid)) continue
@@ -944,21 +1347,31 @@ export class ProjectContextService {
       const cur = map.get(key)
       if (cur) {
         cur.groupCount++
-        if (!cur.boundChatId && ch) {
+        if (ch && (cur.boundChatUpdatedAt === undefined || ch.updatedAt > cur.boundChatUpdatedAt)) {
           cur.boundChatId = ch.chatId
-          if (ch.chatLabel) cur.boundChatLabel = ch.chatLabel
+          cur.boundChatLabel = ch.chatLabel
+          cur.boundChatUpdatedAt = ch.updatedAt
         }
       } else {
-        map.set(key, {
+        const entry = {
           projectKey: key,
           project,
           projectLabel: formatProjectLabel(project),
           groupCount: 1,
-          ...(ch ? { boundChatId: ch.chatId, ...(ch.chatLabel ? { boundChatLabel: ch.chatLabel } : {}) } : {}),
-        })
+          ...(ch ? { boundChatId: ch.chatId, boundChatUpdatedAt: ch.updatedAt } : {}),
+          ...(ch?.chatLabel ? { boundChatLabel: ch.chatLabel } : {}),
+        }
+        map.set(key, entry)
       }
     }
-    return [...map.values()]
+    return [...map.values()].map(item => ({
+      projectKey: item.projectKey,
+      project: item.project,
+      projectLabel: item.projectLabel,
+      groupCount: item.groupCount,
+      ...(item.boundChatId ? { boundChatId: item.boundChatId } : {}),
+      ...(item.boundChatLabel ? { boundChatLabel: item.boundChatLabel } : {}),
+    }))
   }
 
   async buildScopeSnapshot(selector: ScopeSelectorInput, signal?: AbortSignal): Promise<ScopeSnapshot | undefined> {
@@ -1010,7 +1423,9 @@ export class ProjectContextService {
     } else if (curGroup) {
       targetGroups = [curGroup]
     }
-    const scopeChat = directChat ?? targetGroups.map(g => chatByGid.get(g.id)).find(Boolean)
+
+    // 多群同项目时按 updatedAt DESC 统一选最新活跃群（群主会话自身仍优先 directChat）
+    const scopeChat = directChat ?? pickMostRecentChat(targetGroups.map(g => chatByGid.get(g.id)))
     const sumById = new Map<string, SessionSummary>(listRes.items.map(i => [i.sessionId, i]))
     const archived = new Set<string>(this.ctx.workspaceRegistry.archivedSessionIds)
     const workspaces = this.ctx.workspaceRegistry.list()
@@ -1086,6 +1501,7 @@ export class ProjectContextService {
     }
   }
 
+  /** 构建指定会话的全量实时上下文 Markdown（用于外部主动查看或测试）。 */
   async buildPromptContextForSession(sessionId: string, signal?: AbortSignal): Promise<string> {
     const snapshot = (await this.buildScopeSnapshot({ sessionId }, signal)) ?? {
       scopeKey: `session:${sessionId}`,
@@ -1229,7 +1645,7 @@ export class ProjectContextService {
           .finally(() => { this.chatInFlight.delete(chat.chatId) })
         this.chatInFlight.set(chat.chatId, flight)
       }
-      raw = cached ? cached.messages : await flight
+      raw = await flight
     }
     return raw.map((item, idx) => {
       const hint = item.messageId ? `飞书群消息 ${item.messageId}` : '飞书群'

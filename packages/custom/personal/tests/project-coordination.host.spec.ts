@@ -22,6 +22,7 @@ import {
   buildSessionWebUrl,
   detectFeishuMentionsBot,
   MAX_ASSISTANT_EXCERPT_CHARS,
+  MAX_SINGLE_MESSAGE_CHARS,
   mergeAndDedupeHumanMessages,
   parseDshUserMessageText,
   PROJECT_CONTEXT_NAME,
@@ -658,26 +659,301 @@ describe('ProjectContextService: dual-pool 40 msgs, peer AI excerpts, refreshCon
       async () => assembly,
     )
 
-    const injected = assembly.contexts[0]?.text ?? ''
-    expect(injected).toContain('msrv-test-99')
-    expect(injected).toContain('stress:done')
-    expect(injected).toContain('https://bytedance.larkoffice.com/docx/abc123')
-    expect(injected).toContain('同行 AI 最近结论')
-    expect(injected).toContain('刚换完镜像，晚点看 TPOT')
-    expect(injected).not.toContain('内部噪音必须排除')
+    // runtime-context 仅包含 ~250-350B 准静态坐标，不含动态原话/摘录，多轮稳定不破 KV-Cache
+    const staticText = assembly.contexts[0]?.text ?? ''
+    expect(staticText.length).toBeGreaterThan(80)
+    expect(staticText.length).toBeLessThan(500)
+    expect(staticText).toContain('sessionId=s-chat')
+    expect(staticText).toContain('groupId=custom:10')
+    expect(staticText).toContain('deepseek-v4-1-flash / 261214 / TPU7X')
+    expect(staticText).toContain('oc_ml_1')
+    expect(staticText).not.toContain('msrv-test-99')
+    expect(staticText).not.toContain('刚换完镜像，晚点看 TPOT')
+    expect(MAX_SINGLE_MESSAGE_CHARS).toBe(300)
 
-    const excerptLine = injected.split('\n').find(l => l.includes('同行 AI 最近结论')) ?? ''
+    const assembly2 = { contexts: [{ name: PROJECT_CONTEXT_NAME, text: '', interpolate: true }] }
+    await assembleHandler?.(
+      assembly2,
+      { agent: { session: sessionStub }, signal: new AbortController().signal },
+      async () => assembly2,
+    )
+    expect(assembly2.contexts[0]?.text).toBe(staticText)
+
+    const registeredCtx = host.promptContexts.find(c => c.name === PROJECT_CONTEXT_NAME)
+    expect(registeredCtx?.text({ agent: { session: sessionStub } })).toBe(staticText)
+
+    // 全量渲染（供 GET /map?format=markdown）仍输出完整客观事实 + 摘录 ≤160 字
+    const fullMarkdown = await contextSvc.buildPromptContextForSession('s-chat')
+    expect(fullMarkdown).toContain('msrv-test-99')
+    expect(fullMarkdown).toContain('stress:done')
+    expect(fullMarkdown).toContain('https://bytedance.larkoffice.com/docx/abc123')
+    expect(fullMarkdown).toContain('同行 AI 最近结论')
+    expect(fullMarkdown).toContain('刚换完镜像，晚点看 TPOT')
+    expect(fullMarkdown).not.toContain('内部噪音必须排除')
+
+    const excerptLine = fullMarkdown.split('\n').find(l => l.includes('同行 AI 最近结论')) ?? ''
     const excerptBody = excerptLine.split('）：')[1] ?? ''
     expect(excerptBody.length).toBeGreaterThan(0)
     expect(excerptBody.length).toBeLessThanOrEqual(MAX_ASSISTANT_EXCERPT_CHARS + 1)
-
-    const registeredCtx = host.promptContexts.find(c => c.name === PROJECT_CONTEXT_NAME)
-    expect(registeredCtx?.text({ agent: { session: sessionStub } })).toBe(injected)
 
     const digest = await contextSvc.readSessionDigest('s-work', { maxTurns: 5 })
     expect(digest?.turns).toHaveLength(1)
     expect(digest?.turns[0]?.toolsUsed).toEqual(['bash'])
     expect(parseDshUserMessageText('[系统感知:到点提醒] test').isInternal).toBe(true)
+  })
+
+  it('injects baseline & pure delta via agent/pre-step with step gating, self-echo exclusion, compaction self-heal & rebind', async () => {
+    let fakeNow = 1_700_002_000_000
+    const feishuMessages: FeishuChatRawMessage[] = [
+      { messageId: 'om_self_1', timestamp: fakeNow - 20_000, sender: '李洋', text: '本会话自己的提问', mentionsBot: true },
+      { messageId: 'om_ext_1', timestamp: fakeNow - 10_000, sender: '张三', text: '外部群友初始消息' },
+    ]
+    const host = createMockHost({
+      groups: [
+        { id: 'custom:60', name: '项目群', sessionIds: ['s-chat'], creator: 'liyang.112' },
+        { id: 'custom:61', name: '压测组', sessionIds: ['s-work'], creator: 'liyang.112' },
+      ],
+      modelLaunchMeta: {
+        'custom:60': { model: 'deepseek-v4-1-flash', version: '261214', hardware: 'TPU7X', source: 'manual' },
+        'custom:61': { model: 'deepseek-v4-1-flash', version: '261214', hardware: 'TPU7X', source: 'manual' },
+      },
+      summaries: {
+        's-chat': { running: false, updatedAt: fakeNow, title: '群对话' },
+        's-work': { running: false, updatedAt: fakeNow, title: '压测任务' },
+      },
+      liveEvents: {
+        's-chat': [
+          {
+            seq: 1,
+            time: fakeNow - 20_000,
+            type: 'user/message',
+            data: {
+              source: { kind: 'user' },
+              content: [{ type: 'text', text: '本会话自己的提问\n[飞书元信息: msg=om_self_1 | 发信人=李洋]' }],
+            },
+          },
+          {
+            seq: 2,
+            time: fakeNow - 19_000,
+            type: 'assistant/message',
+            data: { message: { content: [{ type: 'text', text: '本会话自己的历史回复不应自回声' }] } },
+          },
+        ],
+        's-work': [
+          {
+            seq: 1,
+            time: fakeNow - 15_000,
+            type: 'user/message',
+            data: { source: { kind: 'user', sender: 'liyang.112' }, content: [{ type: 'text', text: '启动压测' }] },
+          },
+          {
+            seq: 2,
+            time: fakeNow - 12_000,
+            type: 'assistant/message',
+            data: { message: { content: [{ type: 'text', text: '压测已完成，P99 达标' }] } },
+          },
+        ],
+      },
+    })
+    const store = new ProjectBindingsStore(host.ctx, host.modelLaunchStore)
+    await store.upsertChat({ chatId: 'oc_delta', groupId: 'custom:60', chatType: 'group', chatLabel: 'Delta 群' })
+    const avatars = new ActorAvatarCache({ cacheDir: await makeTempDir(), fetcher: async () => null })
+    const contextSvc = new ProjectContextService(
+      host.ctx,
+      host.modelLaunchStore,
+      store,
+      avatars,
+      { chatFetcher: async () => [...feishuMessages], now: () => fakeNow },
+    )
+    contextSvc.registerPromptInjection()
+
+    const preStep = host.eventHandlers.get('agent/pre-step')?.[0]
+    expect(preStep).toBeDefined()
+
+    interface DecisionOut {
+      kind: 'allow' | 'reject'
+      messages: { id?: string; content: { type: string; text: string }[]; source?: { kind?: string } }[]
+    }
+    const surfaceNodes: number[] = [1, 2]
+    const agentStub = {
+      session: {
+        id: 's-chat',
+        header: { origin: 'user' },
+        surface: { get nodes() { return surfaceNodes } },
+      },
+    }
+    const baseMsg = { id: 'u-base', content: [{ type: 'text', text: '用户当前输入' }] }
+    const runPreStep = async (step: number): Promise<DecisionOut> => (
+      await preStep?.(
+        { agent: agentStub, turn: 1, step, messages: [baseMsg], signal: new AbortController().signal },
+        async () => ({ kind: 'allow', messages: [baseMsg] }),
+      ) as DecisionOut
+    )
+
+    // 1. 首轮 step === 1：末尾追加基线，排除本会话自身原话与自身 AI 摘录
+    const d1 = await runPreStep(1)
+    expect(d1.messages).toHaveLength(2)
+    expect(d1.messages[0]).toBe(baseMsg)
+    const baselineMsg = d1.messages[1]
+    const baselineText = baselineMsg?.content[0]?.text ?? ''
+    expect(baselineMsg?.source?.kind).toBe('project-context')
+    expect(baselineText).toContain('<system-reminder>')
+    expect(baselineText).toContain('# 项目实时上下文基线')
+    expect(baselineText).toContain('外部群友初始消息')
+    expect(baselineText).toContain('压测已完成，P99 达标')
+    expect(baselineText).not.toContain('本会话自己的提问')
+    expect(baselineText).not.toContain('本会话自己的历史回复不应自回声')
+
+    // 模拟宿主落盘基线事件，记录 baselineSeq = 42
+    surfaceNodes.push(42)
+    host.ctx.emit('session/event', { id: 's-chat' }, {
+      seq: 42,
+      type: 'user/message',
+      data: { id: baselineMsg?.id, source: { kind: 'project-context' }, content: baselineMsg?.content ?? [] },
+    })
+
+    // 2. 同轮 step === 2（未换绑）：严格 0 字节不追加
+    const d2 = await runPreStep(2)
+    expect(d2.messages).toHaveLength(1)
+
+    // 3. 下一轮 step === 1 无外部变动（即便本会话自己新增了一轮对话）：严格 0 字节不追加
+    fakeNow += 10_000
+    host.setLiveEvents('s-chat', [
+      {
+        seq: 1,
+        time: fakeNow - 30_000,
+        type: 'user/message',
+        data: { source: { kind: 'user' }, content: [{ type: 'text', text: '本会话自己的提问\n[飞书元信息: msg=om_self_1 | 发信人=李洋]' }] },
+      },
+      {
+        seq: 2,
+        time: fakeNow - 29_000,
+        type: 'assistant/message',
+        data: { message: { content: [{ type: 'text', text: '本会话自己的历史回复不应自回声' }] } },
+      },
+      {
+        seq: 3,
+        time: fakeNow - 1_000,
+        type: 'user/message',
+        data: { source: { kind: 'user' }, content: [{ type: 'text', text: '本会话第二轮追问' }] },
+      },
+    ])
+    const d3 = await runPreStep(1)
+    expect(d3.messages).toHaveLength(1)
+
+    // 4. 外部群新增 1 条消息 -> 下一轮 step === 1 仅追加极短增量，绝不重抄全量基线
+    fakeNow += 10_000
+    feishuMessages.push({ messageId: 'om_ext_2', timestamp: fakeNow - 500, sender: '王五', text: '刚把镜像切到 v2 了' })
+    const d4 = await runPreStep(1)
+    expect(d4.messages).toHaveLength(2)
+    const deltaText = d4.messages[1]?.content[0]?.text ?? ''
+    expect(deltaText).toContain('# 项目实时上下文增量')
+    expect(deltaText).toContain('刚把镜像切到 v2 了')
+    expect(deltaText).not.toContain('外部群友初始消息')
+    expect(deltaText).not.toContain('压测已完成，P99 达标')
+
+    // 5. 压缩自愈：移除 baselineSeq = 42 后自动重发基线
+    surfaceNodes.splice(surfaceNodes.indexOf(42), 1)
+    const d5 = await runPreStep(1)
+    expect(d5.messages).toHaveLength(2)
+    expect(d5.messages[1]?.content[0]?.text).toContain('# 项目实时上下文基线')
+
+    // 6. 换绑 scopeKey 后哪怕在 step === 2 也立刻刷新新基线
+    await host.modelLaunchStore.setManualOverride('custom:60', {
+      model: 'doubao-seed-2-5',
+      version: '261222',
+      hardware: 'H20',
+    })
+    const d6 = await runPreStep(2)
+    expect(d6.messages).toHaveLength(2)
+    expect(d6.messages[1]?.content[0]?.text).toContain('# 项目实时上下文基线：doubao-seed-2-5 / 261222 / H20')
+  })
+
+  it('picks the most recently active chat (updatedAt DESC) when multiple chats share one project, and dedupes 90s content overlap without om_xxx', async () => {
+    // 1. 无 om_xxx 的首条消息 90 秒窗口同正文去重
+    const t0 = 1_700_005_000_000
+    const feishuFirst: HumanMessageEntry = {
+      id: 'feishu:om_first',
+      feishuMessageId: 'om_first',
+      timestamp: t0,
+      timeText: '12:00',
+      sender: '李洋',
+      source: '飞书群',
+      sourceKind: 'feishu',
+      text: '  帮我看下这个群的压测进展  ',
+      truncated: false,
+    }
+    const dshFirstNoOm: HumanMessageEntry = {
+      id: 'dsh:s-new:1',
+      sessionId: 's-new',
+      timestamp: t0 + 5_000,
+      timeText: '12:00',
+      sender: '李洋',
+      source: 'DSH·新群',
+      sourceKind: 'dsh',
+      text: '帮我看下这个群的压测进展',
+      truncated: false,
+    }
+    const dshLaterSameText: HumanMessageEntry = {
+      id: 'dsh:s-new:2',
+      sessionId: 's-new',
+      timestamp: t0 + 120_000,
+      timeText: '12:02',
+      sender: '李洋',
+      source: 'DSH·新群',
+      sourceKind: 'dsh',
+      text: '帮我看下这个群的压测进展',
+      truncated: false,
+    }
+    const deduped = mergeAndDedupeHumanMessages([dshFirstNoOm, dshLaterSameText], [feishuFirst], 40)
+    expect(deduped).toHaveLength(2)
+    expect(deduped[0]?.id).toBe('feishu:om_first')
+    expect(deduped[0]?.sessionId).toBe('s-new')
+    expect(deduped[1]?.id).toBe('dsh:s-new:2')
+
+    // 2. 多群同项目时子会话按 updatedAt DESC 选中最新活跃群（而非老群 custom:102）
+    const sharedStorage = new Map<string, unknown>([
+      ['personal_project_bindings', {
+        nextCustomGroupSeq: 121,
+        chats: {
+          oc_old: { chatId: 'oc_old', groupId: 'custom:102', chatType: 'group', chatLabel: '老项目群', updatedAt: 1000 },
+          oc_new: { chatId: 'oc_new', groupId: 'custom:120', chatType: 'group', chatLabel: '新活跃群', updatedAt: 5000 },
+        },
+        reminders: {},
+      }],
+    ])
+    const host = createMockHost({
+      sharedStorage,
+      groups: [
+        { id: 'custom:102', name: '老项目群', sessionIds: ['s-old-chat'] },
+        { id: 'custom:110', name: '压测工作组', sessionIds: ['s-work'] },
+        { id: 'custom:120', name: '新活跃群', sessionIds: ['s-new-chat'] },
+      ],
+      modelLaunchMeta: {
+        'custom:102': { model: 'deepseek-v4-1-flash', version: '261214', hardware: 'TPU7X', source: 'manual' },
+        'custom:110': { model: 'deepseek-v4-1-flash', version: '261214', hardware: 'TPU7X', source: 'manual' },
+        'custom:120': { model: 'deepseek-v4-1-flash', version: '261214', hardware: 'TPU7X', source: 'manual' },
+      },
+    })
+    const store = new ProjectBindingsStore(host.ctx, host.modelLaunchStore)
+    const avatars = new ActorAvatarCache({ cacheDir: await makeTempDir(), fetcher: async () => null })
+    const contextSvc = new ProjectContextService(
+      host.ctx,
+      host.modelLaunchStore,
+      store,
+      avatars,
+      { chatFetcher: async () => [] },
+    )
+
+    const workSnap = await contextSvc.buildScopeSnapshot({ sessionId: 's-work' })
+    expect(workSnap?.chat?.chatId).toBe('oc_new')
+    const workStatic = await contextSvc.buildStaticCoordinateContext('s-work')
+    expect(workStatic).toContain('oc_new')
+    expect(workStatic).not.toContain('oc_old')
+
+    // 老群主会话自身仍优先看到自己的 directChat
+    const oldChatSnap = await contextSvc.buildScopeSnapshot({ sessionId: 's-old-chat' })
+    expect(oldChatSnap?.chat?.chatId).toBe('oc_old')
   })
 
   it('races ask_user_question with Web UI, aborts uiSignal, suspends on NO_PROVIDER, and bypasses approval', async () => {

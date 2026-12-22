@@ -65,6 +65,7 @@ export {
   PROJECT_CONTEXT_NAME,
   ProjectContextService,
   renderScopeContextMarkdown,
+  renderStaticCoordinateContext,
 } from './project-context.ts'
 export {
   createUniqueCustomGroup,

@@ -287,7 +287,7 @@ export function polishDshLinks(text, baseUrl) {
 function isMarkdownTableLine(line) {
   const trimmed = line.trim()
   if (!trimmed.includes('|')) return false
-  return /^\|/.test(trimmed) || /\|$/.test(trimmed) || /^[\s|:-]+$/.test(trimmed)
+  return trimmed.startsWith('|') || trimmed.endsWith('|') || /^[\s|:-]+$/.test(trimmed)
 }
 
 /** 拆开行内误粘的 `---` 分割线（跳过行内反引号、URL 与表格行）。 */
@@ -298,14 +298,14 @@ function splitInlineHorizontalRules(line) {
   const protectedSpans = []
   const masked = line.replace(/`+[^`\n]*`+|https?:\/\/[^\s)>]+/g, (m) => {
     const idx = protectedSpans.push(m) - 1
-    return `\x00SPAN_${idx}\x00`
+    return `\uE000SPAN_${idx}\uE000`
   })
-  const restore = (s) => s.replace(/\x00SPAN_(\d+)\x00/g, (_, idx) => protectedSpans[Number(idx)])
+  const restore = (s) => s.replace(/\uE000SPAN_(\d+)\uE000/g, (_, idx) => protectedSpans[Number(idx)])
 
   if (!masked.includes('---')) return [line]
 
   // 1) 行首粘连：`---**1. ...**` / `--- 下一段` / `---标题`
-  const leading = masked.match(/^[ \t]*-{3,}(?:[ \t]+|(?=[*#\[（【「\u4e00-\u9fff0-9]))(.+)$/)
+  const leading = masked.match(/^[ \t]*-{3,}(?:[ \t]+|(?=[*#[（【「\u4e00-\u9fff0-9]))(.+)$/)
   if (leading) {
     const rest = restore(leading[1]).trim()
     return rest ? ['---', ...splitInlineHorizontalRules(rest)] : ['---']
@@ -427,13 +427,13 @@ export function normalizeMarkdownForFeishuCard(text) {
         continue
       }
 
+      const isHeading = /^[ \t]*#{1,6}\s+\S/.test(seg)
       const isIndentedContinuation = /^(?: {2,}|\t)\S/.test(seg)
-      if (inListBlock && isIndentedContinuation) {
+      if (inListBlock && isIndentedContinuation && !isHeading) {
         out.push(seg)
         continue
       }
 
-      const isHeading = /^[ \t]*#{1,6}[ \t]+\S/.test(seg)
       const isStandaloneBold = /^[ \t]*\*\*[^*\n]+\*\*[：:]?[ \t]*$/.test(seg)
       const isFooterLink = /^[ \t]*\[打开 DSH 会话\]\(https?:\/\/[^\s)]+\)[ \t]*$/.test(seg)
 

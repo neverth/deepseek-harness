@@ -463,6 +463,32 @@ test('5. normalizeMarkdownForFeishuCard prevents list, divider, and footer link 
     '- 第一项\n- 第二项\n\n[打开 DSH 会话](http://10.37.242.122:3096/?session=s2)',
   )
 
+  // (c2) Markdown 标题行（^#{1,6}\s+）紧跟列表项或普通非空行 -> 自动在标题前补 \n\n
+  const headingInput = [
+    '- 历史对话都还在。',
+    '### 2. 怎么重新绑定',
+    '直接说一声即可。',
+    '## 补充说明',
+    '- 条目 A',
+    '  ### 3. 缩进标题也不粘连',
+  ].join('\n')
+  const headingOut = normalizeMarkdownForFeishuCard(headingInput)
+  assert.equal(
+    headingOut,
+    [
+      '- 历史对话都还在。',
+      '',
+      '### 2. 怎么重新绑定',
+      '直接说一声即可。',
+      '',
+      '## 补充说明',
+      '',
+      '- 条目 A',
+      '',
+      '  ### 3. 缩进标题也不粘连',
+    ].join('\n'),
+  )
+
   // (d) 严格跳过围栏代码块（``` 与 ~~~）、行内代码、URL 与 Markdown 表格，且满足幂等性
   const protectedInput = [
     '行内代码 `---` 与链接 https://example.com/a.---b 保持原样。',
@@ -479,6 +505,12 @@ test('5. normalizeMarkdownForFeishuCard prevents list, divider, and footer link 
     '句尾。[打开 DSH 会话](http://10.37.242.122:3096/?session=s3)',
     '```',
     '',
+    '```bash',
+    'echo ok',
+    '# comment',
+    '### heading inside code block',
+    '```',
+    '',
     '~~~yaml',
     '---',
     'key: val',
@@ -488,6 +520,7 @@ test('5. normalizeMarkdownForFeishuCard prevents list, divider, and footer link 
   assert.equal(protectedOut, protectedInput)
   assert.equal(normalizeMarkdownForFeishuCard(listOut), listOut)
   assert.equal(normalizeMarkdownForFeishuCard(hrOut), hrOut)
+  assert.equal(normalizeMarkdownForFeishuCard(headingOut), headingOut)
 })
 
 test('6. Dynamic route-chat forwards chatLabel, isolates [系统感知], polishes links, normalizes card markdown, and appends unified footer link', async () => {
